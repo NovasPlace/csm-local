@@ -1,6 +1,6 @@
 # Authorized local coordination
 
-Messaging requires CSM 0.3.0 and `setup --messaging`, followed by a host reload.
+Messaging requires CSM 0.3.0 or later and `setup --messaging`, followed by a host reload.
 Connect with the exact host/session/token from your own hook. Keep the private
 token out of messages. Discover an exact recipient with `csm_peers` and send
 only within user-authorized collaboration, with a stable unique `request_id`.

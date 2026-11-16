@@ -14,7 +14,7 @@ Use an explicit absolute project path when working through an MCP server that mi
 | Current handoff | `csm_checkpoint(summary, project, next, blockers, goal, goal_done)` |
 | Authorized removal of a saved memory | `csm_delete(id, project)` |
 
-These are argument summaries, not positional call syntax. `kind` is `note`, `lesson`, `decision`, or `fact`; `tags`, `next`, and `blockers` are arrays of strings; importance ranges from 1 to 5. Save requires `content`; checkpoint requires `summary`. Goal fields are optional and should be omitted unless authorized. There is no journal MCP tool; use the CLI for raw journal inspection.
+These are argument summaries, not positional call syntax. `kind` is `note`, `lesson`, `decision`, `fact`, or `card` (the one project card every briefing opens with, at most 1,000 bytes); `tags`, `next`, and `blockers` are arrays of strings; importance ranges from 1 to 5. Save requires `content`; checkpoint requires `summary`. Goal fields are optional and should be omitted unless authorized. There is no journal MCP tool; use the CLI for raw journal inspection.
 
 Save a stable principle with its reason and evidence. For example, an authorized decision record can explain the chosen database and the constraint that led to it. Avoid duplicating entire prompts or a changing task checklist. Search for an existing relevant record before adding a near-duplicate. A checkpoint instead describes current state: completed work, what was actually tested, what remains unverified, blockers, and the next useful step. Recording a checkpoint does not authorize executing its proposed next step.
 

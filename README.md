@@ -1,4 +1,4 @@
-# CSM Local
+# CSM Local 0.4.0
 
 Private project memory and coordination for coding agents.
 
@@ -10,16 +10,11 @@ decisions, and can message each other. It is a local command-line executable wit
 an MCP server. It does not host an AI model or require a CSM account,
 subscription, or API key.
 
-**Versions.** The download below is release 0.3.0. This branch is 0.4.0-dev and
-does more than the release: [What it does](#what-it-does) marks each part added
-since 0.3.0. To use those parts before the next release,
-[build from source](#building-from-source).
-
 ## Download
 
-[Download CSM 0.3.0 for Windows x64](https://github.com/NovasPlace/csm-local/releases/download/v0.3.0/csm-local-0.3.0-windows-x64.zip)
+[Download CSM 0.4.0 for Windows x64](https://github.com/NovasPlace/csm-local/releases/download/v0.4.0/csm-local-0.4.0-windows-x64.zip)
 
-[All release files and SHA-256 checksums](https://github.com/NovasPlace/csm-local/releases/tag/v0.3.0) ·
+[All release files and SHA-256 checksums](https://github.com/NovasPlace/csm-local/releases/tag/v0.4.0) ·
 [Source repository](https://github.com/NovasPlace/csm-local)
 
 The free MIT-licensed runtime is unsigned and was tested on Windows 11 x64.
@@ -28,8 +23,7 @@ Code or Codex account is required; CSM does not supply model access.
 
 ## What it does
 
-Everything below works through the host's hooks and CSM's MCP tools. Parts marked
-**since 0.3.0** are on this branch and are not in the 0.3.0 download.
+Everything below works through the host's hooks and CSM's MCP tools.
 
 ### Activity journal
 
@@ -41,26 +35,20 @@ kept for 90 days. `csm journal` shows it.
 
 Each record carries the model that wrote it, when CSM knows it. The model is read
 again at every hook event, so a model switched mid-session is picked up, and a
-subagent is recorded with its own model. *Since 0.3.0.*
-
+subagent is recorded with its own model.
 ### Session briefing
 
 A new session starts with a briefing of at most 4,000 bytes (`CSM_BRIEF_BYTES`,
 from 1,000 to 7,000). In order, it holds:
 
-- the project card (*since 0.3.0*)
-- the project's current goal
-- your standing decisions (*since 0.3.0*)
-- the last checkpoint, with its next steps and blockers
+- the project card- the project's current goal
+- your standing decisions- the last checkpoint, with its next steps and blockers
 - the last failed command or test that has not passed since
-- results you said were not so (*since 0.3.0*)
-- files that running sessions have claimed (*since 0.3.0*)
-- the previous session: its last request and reply, the files it changed and its
+- results you said were not so- files that running sessions have claimed- the previous session: its last request and reply, the files it changed and its
   last commands
 - saved memories marked as decisions, lessons or important
 - recent changes by other sessions, including sessions started in other folders
-  (*since 0.3.0*)
-
+ 
 When room is short the least important sections go first. The card, the goal,
 the decisions and the checkpoint are kept, and a long checkpoint is shortened
 before a decision is dropped.
@@ -69,8 +57,7 @@ After a compaction or a resume, the briefing describes the session itself in
 place of the one before it: its last request and reply, the project files it
 changed, up to two earlier requests and its last commands. That part has up to
 1,500 bytes of its own on top of the budget, so a full decision board cannot
-crowd it out. *Since 0.3.0.*
-
+crowd it out.
 `csm brief` and `csm_brief` show the briefing on request.
 
 ### Saved memories
@@ -79,7 +66,7 @@ Agents save notes, lessons, decisions and facts with `csm_save`. `csm_search`
 (keyword search), `csm_list` and `csm_delete` manage them, and the same text is
 not saved twice.
 
-Since 0.3.0 a session no longer has to search for them:
+A session does not have to search for them:
 
 - **Project card.** One memory of kind `card` per project, at most 1,000 bytes,
   says what the project is, where things live and how to build, test and run it.
@@ -101,12 +88,12 @@ Since 0.3.0 a session no longer has to search for them:
 
 `csm_checkpoint` records where the work stands for the next session: a summary,
 up to five next steps and up to five blockers. It can also set or close the
-project's goal. On this branch a summary may be 1,500 bytes (0.3.0 kept the
-first 500), and anything over a limit is refused with its size, not cut.
+project's goal. A summary may be 1,500 bytes, and anything over a limit is
+refused with its size, not cut.
 
 ### Standing decisions
 
-*Since 0.3.0.* A decision you tell one session reaches every session in the
+A decision you tell one session reaches every session in the
 project. `csm_decide` puts it on the project's board. Each session's briefing
 lists the board, and a running session is told about a new or withdrawn decision
 on its next prompt or tool call, once. Entries are at most 300 bytes, are never
@@ -114,8 +101,6 @@ edited in place, and say who recorded them. Withdrawing takes a decision back or
 replaces it. `csm_decisions` lists the whole board.
 
 ### Earlier requests and reported results
-
-*Since 0.3.0.*
 
 - **Related earlier requests.** When you type a request of three words or more,
   the agent is shown up to three earlier requests from other sessions in the
@@ -130,8 +115,6 @@ replaces it. `csm_decisions` lists the whole board.
   verified. `CSM_CLAIM_CHECK=0` turns it off.
 
 ### Working in parallel
-
-*Since 0.3.0.*
 
 - **Collision warnings.** Before an agent edits a file that another running
   session edited in the last 30 minutes, it is told who edited it, how long ago,
@@ -151,7 +134,7 @@ replaces it. `csm_decisions` lists the whole board.
 
 ### Subagents
 
-*Since 0.3.0, on Claude Code.* Subagents share their session's ID and MCP server,
+*On Claude Code.* Subagents share their session's ID and MCP server,
 so CSM tells them apart through the hooks.
 
 - **Decisions.** A subagent starts without its parent's briefing. Its first
@@ -179,16 +162,16 @@ only the main agent answers you.
 Optional messaging lets authorized Claude Code and Codex sessions discover each
 other, exchange addressed messages, and acknowledge receipt. Enable it with
 `.\csm.exe setup --messaging --yes`, then reload the hosts. See
-[delivery and coordination](docs/LIVE-MESSAGING.md). Since 0.3.0, `csm_peers`
-lists the sessions seen in the last day that have not ended, each with its last
+[delivery and coordination](docs/LIVE-MESSAGING.md). `csm_peers` lists the
+sessions seen in the last day that have not ended, each with its last
 request, its current model and the files it has claimed.
 
-Version 0.3 also includes **experimental, opt-in idle wake-up**. Claude uses its
+CSM also includes **experimental, opt-in idle wake-up**. Claude uses its
 native background hook; Codex Desktop uses a local app connection. Ordinary
 installs leave wake-up off. Open chats and a compatible host are required;
 closed hosts keep mail queued. See [idle wake setup and limits](docs/IDLE-WAKE.md)
-and [what was verified](docs/VERIFICATION.md). Since 0.3.0, a waiting Claude wake
-hook stops once its host has gone, including on Windows, where the shell that
+and [what was verified](docs/VERIFICATION.md). A waiting Claude wake hook
+stops once its host has gone, including on Windows, where the shell that
 started it can outlive the host.
 
 ### Privacy and controls
@@ -212,7 +195,7 @@ deletes a project's records. See [privacy and deletion](docs/PRIVACY.md).
 
 ### Tools and commands
 
-The MCP server on this branch has eighteen tools (fourteen in 0.3.0):
+The MCP server has eighteen tools:
 `csm_brief`, `csm_search`, `csm_save`, `csm_list`, `csm_delete`,
 `csm_checkpoint`, `csm_status`, `csm_decide`, `csm_decisions`, `csm_claim`,
 `csm_release`, `csm_connect`, `csm_peers`, `csm_send`, `csm_inbox`, `csm_ack`,
@@ -225,16 +208,21 @@ The command line has the same operations and a few of its own: `save`, `search`,
 
 ### What has been tried
 
-The parts added since 0.3.0 are covered by the test suite (`cargo test`). In live
-Claude Code sessions these have run: briefings with the project card and the
-resumed-session part, collision and claim warnings (including between sibling
-subagents), related earlier requests, memory recall, the claim check and model
-stamps. The save nudge has run against test and replayed input only. Under
-Codex, memory recall, the project card, the save nudge and the resumed-session
-briefing have been run through the installed hooks with Codex-shaped input. None
-of the parts added since 0.3.0 has been seen in a live Codex session yet. The
-statements under [Supported release](#supported-release) are about 0.3.0.
+Every part is covered by the test suite (`cargo test`), and the packaged runtime
+is checked by the release verifier. In live Claude Code sessions these have run:
+briefings with the project card and the resumed-session part, collision and
+claim warnings (including between sibling subagents), related earlier requests,
+memory recall, the claim check, and model stamps on what hooks record and on what
+a session saves. The save nudge has run against test and replayed input only.
 
+Under Codex, less has been seen. In a live Codex CLI session on 2026-11-16 the
+hooks ran, each record carried Codex's model, and CSM produced the briefing with
+the project card and a memory-recall notice for the request. That session's
+model turn failed at the account's usage limit, so whether the model read them
+is not established. The pre-edit warnings and memories, the claim check, the
+save nudge and the resumed-session briefing have not run in a live Codex
+session; they have been run through the installed hooks with Codex-shaped input.
+See [verification](docs/VERIFICATION.md).
 
 ## Supported release
 
@@ -242,6 +230,8 @@ statements under [Supported release](#supported-release) are about 0.3.0.
 - Codex and Claude Code are both verified hosts. On each, installation, hook
   capture, MCP retrieval, and the automatic briefing in a fresh session have been
   exercised in live use (Claude Code desktop and Codex Desktop, 2026-10-18).
+  What 0.4.0 adds has been seen far less under Codex than under Claude Code; see
+  [What has been tried](#what-has-been-tried).
 - An existing compatible agent installation and its normal usage allowance are
   prerequisites. CSM does not supply Claude or Codex access.
 - Default host configuration locations only: `%USERPROFILE%\.codex` and
@@ -252,7 +242,7 @@ statements under [Supported release](#supported-release) are about 0.3.0.
 
 ## Install the downloaded Windows runtime
 
-Extract `csm-local-0.3.0-windows-x64.zip` using Windows **Extract All**. Open
+Extract `csm-local-0.4.0-windows-x64.zip` using Windows **Extract All**. Open
 PowerShell inside the extracted folder containing `csm.exe`. You do not need
 Rust, Node.js, Python, a database server, or administrator access.
 
@@ -294,7 +284,7 @@ their main repository's key, while submodules are separate projects.
 
 Ask your agent: "Save our decision to keep exports in CSV" or "Save a checkpoint
 with what is finished, the remaining work, and any blockers." Important facts
-are not automatically promoted out of the activity log. On this branch a session
+are not automatically promoted out of the activity log. A session
 that has worked a while without saving anything is asked once to do so (the
 save nudge above); what it saves is still its own choice.
 
@@ -373,8 +363,8 @@ The release build uses the explicit Windows x64 MSVC target with the C++ runtime
 linked statically, so it does not require a separate Visual C++ runtime install.
 Run `python scripts/package_release.py --help` for packaging instructions.
 
-To use this branch without packaging a release, build it and run setup from the
-build. It reports version 0.4.0-dev. Where CSM is already set up, setup replaces
+To run your own build without packaging a release, build it and run setup from
+the build. Where CSM is already set up, setup replaces
 the installed runtime and leaves the hook and MCP registrations as they are.
 Restart the hosts afterward so their MCP servers load the new build.
 

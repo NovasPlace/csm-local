@@ -1,3 +1,57 @@
+# CSM Local 0.4.0 — 2026-11-16
+
+Sessions now learn what they need without being asked to search for it, and
+sessions and subagents working in the same project are told about each other's
+edits, claims and the user's standing decisions. The runtime exposes eighteen MCP
+tools. Nothing here needs messaging; messaging and idle wake remain separate
+opt-ins.
+
+- **Working in parallel.** A warning before an agent edits a file that another
+  running session edited in the last 30 minutes. Advisory file claims
+  (`csm_claim`, `csm_release`) for 1 to 240 minutes. Briefings list edits to a
+  project's files made by sessions started in other folders, and `csm link` /
+  `csm unlink` count a folder's sessions as another project's.
+- **Standing decisions.** `csm_decide` and `csm_decisions` keep a project board.
+  Every briefing lists it, and running sessions hear of a new or withdrawn
+  decision once.
+- **Subagents (Claude Code).** A subagent is shown the decision board on its first
+  hooked tool call, is warned about a sibling subagent's recent edit, holds file
+  claims of its own that pause when it stops, and is recorded with its own model.
+  `csm setup` registers the SubagentStart and SubagentStop hooks.
+- **Earlier requests and reported results.** A typed request brings up to three
+  related earlier requests from other sessions, with the reply each got and what
+  the user said next. Briefings list results the user said were not so. A reply
+  that reports a result after an unrun code change is sent back once to say what
+  was verified.
+- **Saved memories without a search.** Memories that match a typed request, and
+  memories that name a file about to be edited, are shown to the agent, each once
+  per session and again after a compaction. A project card, one memory of kind
+  `card`, opens every briefing. A session that has taken four requests and
+  changed code without saving anything is sent back once to save.
+- **Briefings.** After a compaction or a resume a session is briefed on its own
+  work in place of the previous session's. A checkpoint summary may be 1,500
+  bytes and a goal 500; longer input is refused, not cut.
+- **Model stamps.** Journal events, memories, decisions, file claims and peers
+  carry the model that wrote them, read again at each hook event.
+- **Idle wake.** A waiting Claude wake hook stops once its host has gone,
+  including on Windows where the shell that started it outlives the host. Before
+  this, one hook per closed session kept its watcher lease.
+
+`CSM_RECALL=0`, `CSM_CLAIM_CHECK=0` and `CSM_SAVE_NUDGE=0` turn off recall, the
+claim check and the save nudge. Requests and replies are kept for 90 days and no
+longer count toward the 5,000-event cap.
+
+New tables and columns are added when an existing database is opened. The core
+memory and journal schema stays at version 3, so a 0.3.0 process still running
+keeps working on the same database; it records no model and ignores what it does
+not know. Restart hosts to load the new tools. Setup adds a pre-edit hook for
+each host and, for Claude Code, the SubagentStart and SubagentStop hooks. Run
+`setup --dry-run` to see them first; a host may ask you to approve them.
+
+See [verification](VERIFICATION.md) for what ran live and what did not.
+**Idle wake remains experimental.** No public release or marketplace submission
+is performed by packaging.
+
 # CSM Local 0.3.0 — 2026-10-18
 
 Adds opt-in idle inbox wake adapters and packages the 0.2 messaging work together
