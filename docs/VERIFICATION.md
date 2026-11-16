@@ -74,7 +74,8 @@ hooks are registered for Claude Code, not for Codex.
 ## Carried over from 0.3.0
 
 The live checks below were made on 0.3 builds and were not repeated for 0.4.0.
-The named-pipe contract suite is automated and ran again with the tests above.
+The named-pipe contract suite was run again against the 0.4.0 runtime, and its
+five cases passed.
 
 The Codex named-pipe contract suite covers idle acceptance, busy deferral,
 missing tools, oversized frames, and lost send receipts. The fake host never
