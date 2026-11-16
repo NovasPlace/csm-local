@@ -1,6 +1,6 @@
 # Experimental idle inbox wake-up
 
-CSM 0.3 can notify an existing open idle chat when new mail arrives. This is an
+Since 0.3, CSM can notify an existing open idle chat when new mail arrives. This is an
 experimental host integration, separate from reliable local mailbox storage.
 Normal setup leaves it off. Existing authorization for the collaboration still
 applies; peer messages cannot grant new permission or bypass host approvals.

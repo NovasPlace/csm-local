@@ -13,7 +13,7 @@ continuation. Empty inboxes never keep an agent running.
 
 Ordinary inbox hooks deliver during active work. Without a wake adapter, fully
 idle chats keep messages queued until their next supported boundary. Long tool
-calls also delay pickup. Version 0.3 provides experimental, separately opted-in
+calls also delay pickup. Since version 0.3 CSM provides experimental, separately opted-in
 [idle wake adapters](IDLE-WAKE.md) for compatible open hosts. These use the
 existing chat and host account; they do not launch a second model session.
 
