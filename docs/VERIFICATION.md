@@ -1,4 +1,4 @@
-# CSM 0.4.0 verification — 2026-11-16
+# CSM 0.4.0 verification — 2026-11-21
 
 Automated source tests: 277 passed, zero failed. Clippy with warnings denied
 and formatting checks passed. The Windows x64 MSVC runtime uses a static CRT;
@@ -14,26 +14,27 @@ the exact assertion count and hashes; lifecycle polling can vary that count.
 
 ## What 0.4.0 adds
 
-**Claude Code, live.** On development builds between 2026-10-25 and 2026-11-16,
+**Claude Code, live.** On development builds between 2026-10-25 and 2026-11-21,
 CSM recorded giving these notices to live Claude Code sessions:
 
 | Notice | Times given | Since |
 |---|---|---|
-| Collision warning before an edit | 83, of which 30 between sibling subagents of one session | 2026-10-25 |
-| Warning about a claimed file | 9 | 2026-10-25 |
-| Related earlier requests | 210 | 2026-11-07 |
-| Claim check at the end of a turn | 2 | 2026-11-07 |
-| Saved memories on a request or before an edit | 46 | 2026-11-14 |
+| Collision warning before an edit | 109, of which 30 between sibling subagents of one session | 2026-10-25 |
+| Warning about a claimed file | 15 | 2026-10-25 |
+| Related earlier requests | 295 | 2026-11-07 |
+| Claim check at the end of a turn | 4 | 2026-11-07 |
+| Saved memories on a request or before an edit | 153 | 2026-11-14 |
+| Save nudge at the end of a turn | 5 | 2026-11-19 |
 
 A notice recorded as given establishes that CSM produced it for that session at
-that moment. It does not establish what the model did with it. Briefings that
-open with the project card, and briefings that describe a resumed session's own
-work, were read in live sessions. The save nudge has not fired in a live
-session; it has run in tests and through the installed hooks with replayed
-input.
+that moment. It does not establish what the model did with it, with one
+exception that the journal shows: each of the five save nudges was followed
+within five minutes by a save from the same session. Briefings that open with
+the project card, and briefings that describe a resumed session's own work, were
+read in live sessions.
 
-**Model stamps.** Of 5,429 events recorded by main Claude Code agents since
-stamping was installed, 5,387 carry a model (99.2%); the rest are the first one
+**Model stamps.** Of 6,735 events recorded by main Claude Code agents since
+stamping was installed, 6,677 carry a model (99.1%); the rest are the first one
 or two events of a session, before a reply exists to read the model from. A
 model switched mid-session was recorded from the switch on. A subagent run on a
 different model from its session was recorded with its own. A checkpoint saved
@@ -54,22 +55,38 @@ a test that reproduces the two-shell arrangement and fails without it. A host
 restart after installing it left none, but that restart also ended the hooks
 from the older build, so the test is the evidence here.
 
-**Codex.** One live Codex CLI session (codex-cli 0.147.0) was run on 2026-11-16
-in a scratch project with a project card and two saved memories. The hooks ran
-at session start, on the request and at session end; all three records carry
-Codex's model; and CSM produced the briefing with the project card and a
-memory-recall notice for the request. The session's model turn then failed at
-the account's usage limit, before any reply. So it is not established that the
-model received either notice, and nothing that follows a model turn ran: the
-pre-edit warnings and memories, the claim check and the save nudge. A resumed
-or compacted Codex session was not tried on this build.
+**Codex, live.** A Codex CLI session of four turns (codex-cli 0.147.0) was run on
+2026-11-21 in a scratch project with a project card and three saved memories.
+The model was asked in each turn to quote, word for word, the notices it had
+received, so that receipt would not rest on CSM's own records.
 
-These were instead run through the installed hooks with Codex-shaped input, on a
-copy of the database: the briefing for a real earlier Codex session as a
-compaction, the project card in a new session, memory recall on a request and
-before an `apply_patch`, the save nudge, and no nudge after a save made from
-the shell. All gave the expected output. That exercises CSM's side only. Subagent
-hooks are registered for Claude Code, not for Codex.
+| Part | CSM recorded giving it | The model quoted it |
+|---|---|---|
+| Briefing that opens with the project card | yes | yes |
+| Related earlier requests | yes | yes |
+| Saved memory matching the request | yes | yes |
+| Saved memory naming the file, before an `apply_patch` | yes | yes |
+| Briefing about its own session, after a resume | yes | yes |
+| Save nudge after its fourth request | yes | acted on, see below |
+
+After the fourth request's reply the save nudge sent the session back. It then
+called `csm_save` and `csm_checkpoint` through the MCP server and ended with a
+line saying what it had saved. CSM noted both saves, so Codex's tool names are
+recognised. The saved fact, the checkpoint and all the session's journal
+records carry Codex's model.
+
+In the first turn the edit itself failed, because the check had passed Codex a
+stricter sandbox setting than the account's own and Codex could not start its
+Windows sandbox helper. The notice before that edit was still given and quoted.
+The edits in the second and third turns were made with the account's normal
+settings and went through. An earlier attempt on 2026-11-16 ended at the
+account's usage limit before any reply.
+
+Not seen in a live Codex session: collision and claim warnings, the claim
+check, news of a changed standing decision reaching a running session, and a
+compaction. The briefing for a real earlier Codex session, as a compaction, was
+run through the installed hooks on a copy of the database and gave the expected
+output. Subagent hooks are registered for Claude Code, not for Codex.
 
 ## Carried over from 0.3.0
 

@@ -212,17 +212,19 @@ Every part is covered by the test suite (`cargo test`), and the packaged runtime
 is checked by the release verifier. In live Claude Code sessions these have run:
 briefings with the project card and the resumed-session part, collision and
 claim warnings (including between sibling subagents), related earlier requests,
-memory recall, the claim check, and model stamps on what hooks record and on what
-a session saves. The save nudge has run against test and replayed input only.
+memory recall, the claim check, the save nudge, and model stamps on what hooks
+record and on what a session saves.
 
-Under Codex, less has been seen. In a live Codex CLI session on 2026-11-16 the
-hooks ran, each record carried Codex's model, and CSM produced the briefing with
-the project card and a memory-recall notice for the request. That session's
-model turn failed at the account's usage limit, so whether the model read them
-is not established. The pre-edit warnings and memories, the claim check, the
-save nudge and the resumed-session briefing have not run in a live Codex
-session; they have been run through the installed hooks with Codex-shaped input.
-See [verification](docs/VERIFICATION.md).
+Under Codex, a live Codex CLI session of four turns was run on 2026-11-21 and
+asked to quote what it received. Its model quoted the project card from the
+briefing, the related-earlier-requests notice, a saved memory for the request, a
+saved memory for the file before an edit and, after resuming, the part of the
+briefing about its own session. After its fourth request the save nudge sent it
+back, and it saved a fact and a checkpoint through the MCP tools; both carry
+Codex's model. Not yet seen in a live Codex session: collision and claim
+warnings, the claim check, news of a changed decision reaching a running
+session, and a compaction. Subagent support is for Claude Code only. See
+[verification](docs/VERIFICATION.md).
 
 ## Supported release
 
@@ -230,8 +232,8 @@ See [verification](docs/VERIFICATION.md).
 - Codex and Claude Code are both verified hosts. On each, installation, hook
   capture, MCP retrieval, and the automatic briefing in a fresh session have been
   exercised in live use (Claude Code desktop and Codex Desktop, 2026-10-18).
-  What 0.4.0 adds has been seen far less under Codex than under Claude Code; see
-  [What has been tried](#what-has-been-tried).
+  What 0.4.0 adds was checked under Codex in one live CLI session, and in daily
+  use under Claude Code; see [What has been tried](#what-has-been-tried).
 - An existing compatible agent installation and its normal usage allowance are
   prerequisites. CSM does not supply Claude or Codex access.
 - Default host configuration locations only: `%USERPROFILE%\.codex` and
