@@ -224,9 +224,13 @@ back, and it saved a fact and a checkpoint through the MCP tools; both carry
 Codex's model. On 2026-11-28 two Codex CLI sessions were run at once on the same
 files, on the packaged 0.4.0 runtime, and their models quoted the standing
 decisions from the briefing, a decision added while one of them was running, the
-collision warning, the warning about a claimed file and the claim check. Not yet
-seen in a live Codex session: a compaction. Subagent support is for Claude Code
-only. See [verification](docs/VERIFICATION.md).
+collision warning, the warning about a claimed file and the claim check. A Codex
+Desktop thread working beside a running Claude Code session quoted the same
+parts. In that thread, commands that ran for 30 seconds were not reported to
+CSM, so under Codex Desktop the claim check can ask for a closing note after a
+long test run, and news of a changed decision can wait for the next edit. Not
+yet seen in a live Codex session: a compaction. Subagent support is for Claude
+Code only. See [verification](docs/VERIFICATION.md).
 
 ## Supported release
 
@@ -234,7 +238,8 @@ only. See [verification](docs/VERIFICATION.md).
 - Codex and Claude Code are both verified hosts. On each, installation, hook
   capture, MCP retrieval, and the automatic briefing in a fresh session have been
   exercised in live use (Claude Code desktop and Codex Desktop, 2026-10-18).
-  What 0.4.0 adds was checked under Codex in live CLI sessions, and in daily
+  What 0.4.0 adds was checked under Codex in live CLI sessions and one Codex
+  Desktop thread, and in daily
   use under Claude Code; see [What has been tried](#what-has-been-tried).
 - An existing compatible agent installation and its normal usage allowance are
   prerequisites. CSM does not supply Claude or Codex access.

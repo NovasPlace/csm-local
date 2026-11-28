@@ -114,10 +114,38 @@ alike; the full id is in the same notice. And the first session, editing its
 file again after the second had ended, got no warning about the second's edit:
 only sessions that are still running are reported.
 
+**Codex Desktop, live.** The same day the script was run in one new thread of
+Codex Desktop (its bundled Codex 0.171.0-alpha.13.2) with the packaged runtime
+installed. The other session was a running Claude Code session that had edited
+one of the two files and held a claim on the other. A standing decision was
+added to the board while the thread waited.
+
+| Part | CSM recorded giving it | The model quoted it |
+|---|---|---|
+| Standing decisions in the briefing | yes | yes |
+| Collision warning naming the Claude Code session, before an `apply_patch` | yes | yes |
+| Warning about the file the Claude Code session had claimed | yes | yes |
+| A decision added while the thread was running | yes | yes, with its next edit |
+| Claim check at the end of the turn | yes | yes |
+
+The thread connected and claimed a file of its own through the MCP server, which
+reported version 0.4.0, and its records carry Codex's model. The transcript
+Codex Desktop keeps shows each notice arriving as a message of its own at the
+time CSM recorded giving it.
+
+One difference from the CLI showed. In Codex Desktop a command that ran for 30
+seconds came back to the model without an exit code, and no hook reached CSM for
+it. That happened four times. The added decision therefore reached the thread
+108 seconds after it was made, with the next edit, where the CLI session had it
+after its first command. And in a later turn, where a 30-second command ran
+after the last edit, the claim check still said that nothing had run. A command
+that finished at once in the same thread was recorded, and the claim check then
+let the reply through.
+
 Not seen in a live Codex session: a compaction. The briefing for a real earlier
 Codex session, as a compaction, was run through the installed hooks on a copy of
-the database and gave the expected output. These checks used the Codex CLI, not
-Codex Desktop. Subagent hooks are registered for Claude Code, not for Codex.
+the database and gave the expected output. Subagent hooks are registered for
+Claude Code, not for Codex.
 
 ## Carried over from 0.3.0
 
