@@ -112,7 +112,9 @@ replaces it. `csm_decisions` lists the whole board.
 - **Claim check.** When a reply reports a result after a code change and nothing
   ran after the last change, or the claim resembles one you pushed back on in
   the last 30 days, the agent is sent back once per request to say what it
-  verified. `CSM_CLAIM_CHECK=0` turns it off.
+  verified. Under Codex a command counts from the moment it starts, because
+  Codex reports a command's end only once it has exited. `CSM_CLAIM_CHECK=0`
+  turns it off.
 
 ### Working in parallel
 
@@ -222,15 +224,16 @@ saved memory for the file before an edit and, after resuming, the part of the
 briefing about its own session. After its fourth request the save nudge sent it
 back, and it saved a fact and a checkpoint through the MCP tools; both carry
 Codex's model. On 2026-11-28 two Codex CLI sessions were run at once on the same
-files, on the packaged 0.4.0 runtime, and their models quoted the standing
+files, on the 0.4.0 build of that day, and their models quoted the standing
 decisions from the briefing, a decision added while one of them was running, the
 collision warning, the warning about a claimed file and the claim check. A Codex
 Desktop thread working beside a running Claude Code session quoted the same
 parts. In that thread, commands that ran for 30 seconds were not reported to
-CSM, so under Codex Desktop the claim check can ask for a closing note after a
-long test run, and news of a changed decision can wait for the next edit. Not
-yet seen in a live Codex session: a compaction. Subagent support is for Claude
-Code only. See [verification](docs/VERIFICATION.md).
+CSM, so the claim check asked for a closing note after one, and news of a
+changed decision waited for the next edit. CSM has since been changed to record
+a Codex command when it starts. Not yet seen in a live Codex session: that
+change, and a compaction. Subagent support is for Claude Code only. See
+[verification](docs/VERIFICATION.md).
 
 ## Supported release
 

@@ -22,7 +22,8 @@ opt-ins.
   related earlier requests from other sessions, with the reply each got and what
   the user said next. Briefings list results the user said were not so. A reply
   that reports a result after an unrun code change is sent back once to say what
-  was verified.
+  was verified. Under Codex a command is recorded when it starts, so one still
+  running when Codex hands it back to its model counts as run.
 - **Saved memories without a search.** Memories that match a typed request, and
   memories that name a file about to be edited, are shown to the agent, each once
   per session and again after a compaction. A project card, one memory of kind
@@ -45,8 +46,9 @@ New tables and columns are added when an existing database is opened. The core
 memory and journal schema stays at version 3, so a 0.3.0 process still running
 keeps working on the same database; it records no model and ignores what it does
 not know. Restart hosts to load the new tools. Setup adds a pre-edit hook for
-each host and, for Claude Code, the SubagentStart and SubagentStop hooks. Run
-`setup --dry-run` to see them first; a host may ask you to approve them.
+each host, which under Codex also runs before a command, and, for Claude Code,
+the SubagentStart and SubagentStop hooks. Run `setup --dry-run` to see them
+first; a host may ask you to approve them.
 
 See [verification](VERIFICATION.md) for what ran live and what did not.
 **Idle wake remains experimental.** No public release or marketplace submission

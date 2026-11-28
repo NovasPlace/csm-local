@@ -1,6 +1,6 @@
 # CSM 0.4.0 verification — 2026-11-28
 
-Automated source tests: 277 passed, zero failed. Clippy with warnings denied
+Automated source tests: 278 passed, zero failed. Clippy with warnings denied
 and formatting checks passed. The Windows x64 MSVC runtime uses a static CRT;
 PE imports are checked for standalone deployment.
 
@@ -86,8 +86,10 @@ account's usage limit before any reply.
 
 **Codex, live, two sessions on the same files.** On 2026-11-28 two Codex CLI
 sessions (codex-cli 0.147.0) were run in one scratch project, first on that
-development build and then again with the packaged runtime installed, the one
-whose SHA-256 ends this file. In each run the first session connected and
+development build and then again with the 0.4.0 build of that day installed
+(SHA-256 `58570a8f1534f0b089db5079426d4fdfa3704c894a28eb7bccb0bca16226a2e7`).
+The packaged runtime is that build plus the one change described at the end of
+the Codex Desktop part below. In each run the first session connected and
 claimed a file through the MCP server, edited a second file and then waited; the
 second session edited both files while the first was still running. A standing
 decision was added to the project's board while the first session waited. Both
@@ -115,7 +117,7 @@ file again after the second had ended, got no warning about the second's edit:
 only sessions that are still running are reported.
 
 **Codex Desktop, live.** The same day the script was run in one new thread of
-Codex Desktop (its bundled Codex 0.171.0-alpha.13.2) with the packaged runtime
+Codex Desktop (its bundled Codex 0.171.0-alpha.13.2) with that same build
 installed. The other session was a running Claude Code session that had edited
 one of the two files and held a claim on the other. A standing decision was
 added to the board while the thread waited.
@@ -141,6 +143,17 @@ after its first command. And in a later turn, where a 30-second command ran
 after the last edit, the claim check still said that nothing had run. A command
 that finished at once in the same thread was recorded, and the claim check then
 let the reply through.
+
+Codex reports a command's end only once it has exited, and one still running
+when it is handed back is reported later only if the model polls it. After that
+run CSM was changed to register its Codex pre-tool hook for commands as well as
+edits and to record a command when it starts, replacing that record with the
+command's end if the end is reported. The test suite covers this, and the same
+turn replayed through the packaged runtime on a copy of the database recorded
+the 40-second command at its start and let the reply through. It has not been
+seen in a live Codex session. The one attempt ended at the account's usage limit
+before the command returned, and in it Codex did not run the changed hook at
+all: Codex skips a hook whose definition changed until the user trusts it again.
 
 Not seen in a live Codex session: a compaction. The briefing for a real earlier
 Codex session, as a compaction, was run through the installed hooks on a copy of
@@ -179,4 +192,4 @@ publish or contact GitHub; the separate upload check verifies hosted asset
 hashes and public downloads. No private database or user settings are included
 in the archives.
 
-Runtime SHA-256: `58570a8f1534f0b089db5079426d4fdfa3704c894a28eb7bccb0bca16226a2e7`.
+Runtime SHA-256: `fe9f619511332d0d16ce852966f56cbfcb5dfb5e35e537c83a0619c1f360f00a`.
