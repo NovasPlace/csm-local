@@ -78,7 +78,10 @@ const CODEX_HOOKS: &[HookSpec] = &[
     ("PostToolUse", Some("^(Bash|apply_patch)$"), 5),
     ("Stop", None, 5),
     ("SessionEnd", None, 2),
-    ("PreToolUse", Some("^apply_patch$"), 5),
+    // Before a command as well as an edit: Codex reports a command's end
+    // only once it has exited, so one still running when it is handed back
+    // to the model would otherwise go unrecorded.
+    ("PreToolUse", Some("^(Bash|apply_patch)$"), 5),
 ];
 
 const MCP_NAME: &str = "csm";

@@ -238,6 +238,15 @@ impl Store {
         Ok((n > 0).then(|| self.conn.last_insert_rowid()))
     }
 
+    /// Removes the event a session recorded under `dedup_key`, if there is
+    /// one: the start of a command, once its end takes its place.
+    pub fn forget_event(&self, host: &str, session_id: &str, agent_id: &str, dedup_key: &str) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM events WHERE host = ?1 AND session_id = ?2 AND agent_id = ?3 AND dedup_key = ?4",
+            params![host, session_id, agent_id, dedup_key],
+        )?)
+    }
+
     /// Newest first.
     pub fn events(&self, q: &EventQuery) -> Result<Vec<Event>> {
         let json =

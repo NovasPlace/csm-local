@@ -130,7 +130,7 @@ fn setup_registers_the_collision_hook_for_both_hosts() {
         read("home/.claude/settings.json")["hooks"]["PreToolUse"][0]["matcher"],
         "Edit|MultiEdit|Write|NotebookEdit"
     );
-    assert_eq!(read("home/.codex/hooks.json")["hooks"]["PreToolUse"][0]["matcher"], "^apply_patch$");
+    assert_eq!(read("home/.codex/hooks.json")["hooks"]["PreToolUse"][0]["matcher"], "^(Bash|apply_patch)$");
     // A subagent's stop and start pause and bring back its file claims; every subagent type counts.
     for event in ["SubagentStop", "SubagentStart"] {
         let group = &read("home/.claude/settings.json")["hooks"][event][0];

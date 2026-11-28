@@ -440,6 +440,12 @@ fn handle_journal(
                 }
             }
             if let Some(t) = tool_event(host, payload, &roots, event_name == "PostToolUseFailure") {
+                // The end of a command takes the place of its start.
+                if let Some(id) = field("tool_use_id").filter(|_| matches!(t.kind, "command" | "test")) {
+                    if let Err(e) = store.forget_event(host.name(), session_id, &agent_id, &format!("start:{id}")) {
+                        log_failure(host.name(), &e.to_string());
+                    }
+                }
                 let edited = matches!(t.kind, "edit" | "write" | "delete") && t.ok != Some(false);
                 let tool = NewEvent {
                     kind: t.kind.into(),
@@ -487,7 +493,33 @@ fn handle_journal(
         "PreToolUse" => {
             let paths = target_files(payload);
             if paths.is_empty() {
-                return Ok(None);
+                // Codex reports a command's end once it has exited. One still
+                // running when Codex hands it back to the model is heard of
+                // again only if the model polls it, so its start is recorded
+                // here, and replaced by its end if that comes.
+                let started = (host == Host::Codex)
+                    .then(|| tool_event(host, payload, std::slice::from_ref(&project), false))
+                    .flatten()
+                    .filter(|t| matches!(t.kind, "command" | "test"));
+                let Some(t) = started else {
+                    return Ok(None);
+                };
+                if let Some(id) = field("tool_use_id") {
+                    let start = NewEvent {
+                        kind: t.kind.into(),
+                        tool: Some(t.tool),
+                        summary: t.summary,
+                        dedup_key: Some(format!("start:{id}")),
+                        ..base
+                    };
+                    if let Err(e) = store.record_at(start, env.now) {
+                        log_failure(host.name(), &e.to_string());
+                    }
+                }
+                // A command is a tool call like any other: what changed on
+                // the board reaches the session with it.
+                let board = decisions::board_notice(store, host.name(), session_id, &agent_id, &project, env.now)?;
+                return Ok(context(event_name, &board.into_iter().collect::<Vec<_>>()));
             }
             let collision = leases::collision_notice(store, host, session_id, &agent_id, &project, &paths, env.now)?;
             // A board or memory error must not swallow the collision warning.
@@ -1465,6 +1497,50 @@ mod tests {
         assert!(reason.contains("No command or test ran after the last change to parser.rs."), "{reason}");
         assert!(send(&store, Host::Claude, stop(false), 7).is_none(), "once per request");
         assert_eq!(events(&store).iter().filter(|e| e.kind == "turn_end").count(), 5, "every reply is still recorded");
+    }
+
+    #[test]
+    fn a_codex_command_is_recorded_when_it_starts_and_its_end_takes_its_place() {
+        let store = Store::open_in_memory().unwrap();
+        let ask = json!({ "hook_event_name": "UserPromptSubmit", "session_id": "x1", "cwd": DIR,
+                          "prompt": "make the parser handle unicode" });
+        let run = |event: &str, id: &str, command: &str| {
+            let mut payload = json!({ "hook_event_name": event, "session_id": "x1", "cwd": DIR, "tool_name": "Bash",
+                                      "tool_use_id": id, "tool_input": { "command": command } });
+            if event == "PostToolUse" {
+                payload["tool_response"] = json!("Exit code: 0\nok");
+            }
+            payload
+        };
+        let stop = json!({ "hook_event_name": "Stop", "session_id": "x1", "cwd": DIR, "stop_hook_active": false,
+                           "last_assistant_message": "Fixed: the parser now handles unicode." });
+        let tests = |store: &Store| events(store).into_iter().filter(|e| e.kind == "test").collect::<Vec<_>>();
+        send(&store, Host::Codex, ask, 1);
+        send(&store, Host::Codex, edit("x1", "apply_patch", "PostToolUse", "src/parser.rs"), 2);
+
+        // Codex handed this one back to its model while it was still running:
+        // its start is all csm hears of it.
+        assert!(send(&store, Host::Codex, run("PreToolUse", "call_1", "cargo test"), 3).is_none());
+        assert_eq!(tests(&store).len(), 1);
+        assert_eq!(tests(&store)[0].ok, None, "started, outcome unknown");
+        assert!(send(&store, Host::Codex, stop, 4).is_none(), "something ran after the change");
+
+        // A command that ends is recorded once, with its outcome.
+        send(&store, Host::Codex, run("PreToolUse", "call_2", "cargo test"), 5);
+        send(&store, Host::Codex, run("PostToolUse", "call_2", "cargo test"), 6);
+        let recorded = tests(&store);
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0].ok, Some(true));
+
+        // Reading is not running, and Claude Code reports every command's end.
+        assert!(send(&store, Host::Codex, run("PreToolUse", "call_3", "git status"), 7).is_none());
+        assert!(send(&store, Host::Claude, run("PreToolUse", "call_4", "cargo test"), 8).is_none());
+        assert_eq!(tests(&store).len(), 2);
+
+        // What changed on the board comes with a command as with an edit.
+        store.decide(&project(), Some("Saves don't matter"), None, "cli", 9).unwrap();
+        let out = send(&store, Host::Codex, run("PreToolUse", "call_5", "cargo build"), 10).expect("the board");
+        assert!(out.contains("Saves don't matter"), "{out}");
     }
 
     #[test]
