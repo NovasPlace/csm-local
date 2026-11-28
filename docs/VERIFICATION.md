@@ -1,4 +1,4 @@
-# CSM 0.4.0 verification — 2026-11-21
+# CSM 0.4.0 verification — 2026-11-28
 
 Automated source tests: 277 passed, zero failed. Clippy with warnings denied
 and formatting checks passed. The Windows x64 MSVC runtime uses a static CRT;
@@ -57,8 +57,10 @@ from the older build, so the test is the evidence here.
 
 **Codex, live.** A Codex CLI session of four turns (codex-cli 0.147.0) was run on
 2026-11-21 in a scratch project with a project card and three saved memories.
-The model was asked in each turn to quote, word for word, the notices it had
-received, so that receipt would not rest on CSM's own records.
+It ran on the development build installed at the time (built 2026-11-16,
+reporting 0.4.0-dev), not on the packaged runtime. The model was asked in each
+turn to quote, word for word, the notices it had received, so that receipt would
+not rest on CSM's own records.
 
 | Part | CSM recorded giving it | The model quoted it |
 |---|---|---|
@@ -82,11 +84,40 @@ The edits in the second and third turns were made with the account's normal
 settings and went through. An earlier attempt on 2026-11-16 ended at the
 account's usage limit before any reply.
 
-Not seen in a live Codex session: collision and claim warnings, the claim
-check, news of a changed standing decision reaching a running session, and a
-compaction. The briefing for a real earlier Codex session, as a compaction, was
-run through the installed hooks on a copy of the database and gave the expected
-output. Subagent hooks are registered for Claude Code, not for Codex.
+**Codex, live, two sessions on the same files.** On 2026-11-28 two Codex CLI
+sessions (codex-cli 0.147.0) were run in one scratch project, first on that
+development build and then again with the packaged runtime installed, the one
+whose SHA-256 ends this file. In each run the first session connected and
+claimed a file through the MCP server, edited a second file and then waited; the
+second session edited both files while the first was still running. A standing
+decision was added to the project's board while the first session waited. Both
+sessions were asked to quote, word for word, what they received.
+
+| Part | CSM recorded giving it | The model quoted it |
+|---|---|---|
+| Standing decisions in the briefing | yes | yes, both sessions |
+| A decision added while the session was running, with its next tool call | yes | yes |
+| Collision warning before an `apply_patch` | yes | yes |
+| Warning about a claimed file before an `apply_patch` | yes | yes |
+| Claim check at the end of the turn | yes | yes |
+
+Both runs gave the same results. After the claim check the second session added
+a closing note saying it had run nothing after its last edit. The first
+session's claim was released when that session ended, and both sessions' records
+carry Codex's model. Seven hook inputs (a session start, a request, two edits
+with the hook before and after each, and the end of a turn) were also given to
+both builds on copies of one database, and the two printed the same text.
+
+Two limits showed. CSM names a session by the first eight characters of its id,
+and Codex ids begin with the time, so the two sessions of each run were named
+alike; the full id is in the same notice. And the first session, editing its
+file again after the second had ended, got no warning about the second's edit:
+only sessions that are still running are reported.
+
+Not seen in a live Codex session: a compaction. The briefing for a real earlier
+Codex session, as a compaction, was run through the installed hooks on a copy of
+the database and gave the expected output. These checks used the Codex CLI, not
+Codex Desktop. Subagent hooks are registered for Claude Code, not for Codex.
 
 ## Carried over from 0.3.0
 

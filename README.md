@@ -221,10 +221,12 @@ briefing, the related-earlier-requests notice, a saved memory for the request, a
 saved memory for the file before an edit and, after resuming, the part of the
 briefing about its own session. After its fourth request the save nudge sent it
 back, and it saved a fact and a checkpoint through the MCP tools; both carry
-Codex's model. Not yet seen in a live Codex session: collision and claim
-warnings, the claim check, news of a changed decision reaching a running
-session, and a compaction. Subagent support is for Claude Code only. See
-[verification](docs/VERIFICATION.md).
+Codex's model. On 2026-11-28 two Codex CLI sessions were run at once on the same
+files, on the packaged 0.4.0 runtime, and their models quoted the standing
+decisions from the briefing, a decision added while one of them was running, the
+collision warning, the warning about a claimed file and the claim check. Not yet
+seen in a live Codex session: a compaction. Subagent support is for Claude Code
+only. See [verification](docs/VERIFICATION.md).
 
 ## Supported release
 
@@ -232,7 +234,7 @@ session, and a compaction. Subagent support is for Claude Code only. See
 - Codex and Claude Code are both verified hosts. On each, installation, hook
   capture, MCP retrieval, and the automatic briefing in a fresh session have been
   exercised in live use (Claude Code desktop and Codex Desktop, 2026-10-18).
-  What 0.4.0 adds was checked under Codex in one live CLI session, and in daily
+  What 0.4.0 adds was checked under Codex in live CLI sessions, and in daily
   use under Claude Code; see [What has been tried](#what-has-been-tried).
 - An existing compatible agent installation and its normal usage allowance are
   prerequisites. CSM does not supply Claude or Codex access.

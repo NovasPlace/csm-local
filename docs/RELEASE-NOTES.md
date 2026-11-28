@@ -1,4 +1,4 @@
-# CSM Local 0.4.0 — 2026-11-21
+# CSM Local 0.4.0 — 2026-11-28
 
 Sessions now learn what they need without being asked to search for it, and
 sessions and subagents working in the same project are told about each other's
