@@ -1,3 +1,28 @@
+# Unreleased — saved pictures
+
+Not released yet; the build still calls itself 0.4.0. The runtime exposes twenty
+MCP tools.
+
+- **Saved pictures.** `csm_save_visual` keeps a PNG or JPEG file as a project
+  memory under a name, with a caption and optional notes and tags. `csm_visual`
+  returns it as an image, with its caption, notes and stored file path in text
+  for hosts that drop images. Saving under the same name stores a new version and
+  keeps the earlier ones. `csm_brief` lists the current pictures and returns up to
+  two as images (`images`, 0 to 2); briefings delivered by hooks name them in
+  text only. `csm_search` finds them and `csm_checkpoint` can name up to three
+  (`visuals`). On the command line: `csm visual save`, `show` and `list`.
+- **Nothing is captured automatically.** A picture is stored only when
+  `csm_save_visual` or `csm visual save` is called with its file.
+- **Storage.** The copy is at most 1,568 pixels on its longest side and 1 MB,
+  without Exif, XMP or IPTC metadata, in a `csm-visuals` folder beside the
+  database. `delete` and `forget` remove the files; `export` lists the picture
+  records, not the image data.
+
+The pictures' table is added when a database is opened and the schema version
+stays at 3, so a 0.4.0 process still running keeps working and sees a picture as
+a memory of kind `visual`. A picture it deletes leaves its files on disk until
+`csm forget` from a newer build. Restart hosts to load the two new tools.
+
 # CSM Local 0.4.0 — 2026-11-28
 
 Sessions now learn what they need without being asked to search for it, and

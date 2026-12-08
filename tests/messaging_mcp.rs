@@ -199,7 +199,7 @@ fn two_stdio_mcp_processes_coordinate_over_one_temporary_database() {
     let init = codex.request("initialize", json!({"protocolVersion":"2025-06-18"}));
     assert!(init["instructions"].as_str().unwrap().contains("not human permission"));
     let schema = codex.request("tools/list", json!({}));
-    assert_eq!(schema["tools"].as_array().unwrap().len(), 18);
+    assert_eq!(schema["tools"].as_array().unwrap().len(), 20);
     codex.tool("csm_connect", json!({"host":"codex","session_id":"a","binding_token":codex_token}));
     claude.tool("csm_connect", json!({"host":"claude","session_id":"b","binding_token":claude_token}));
     let sent = codex

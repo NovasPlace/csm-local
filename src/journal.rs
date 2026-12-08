@@ -9,7 +9,7 @@ use crate::redact::redact;
 use crate::store::Store;
 use crate::text::{one_line, truncate};
 use crate::time::{iso, now_ms};
-use crate::{Error, Result};
+use crate::{visual, Error, Result};
 
 pub const EVENT_KINDS: &[&str] = &[
     "session_start",
@@ -49,6 +49,8 @@ const MAX_PATH_BYTES: usize = 300;
 /// 5 blockers and 5 next steps at this size fit in MAX_DETAIL_BYTES.
 const MAX_ITEM_BYTES: usize = 180;
 const MAX_ITEMS: usize = 5;
+/// How a checkpoint's detail names a saved picture's version.
+pub const VISUAL_DETAIL: &str = "visual: ";
 
 const DAY_MS: i64 = 86_400_000;
 
@@ -125,6 +127,9 @@ pub struct Checkpoint {
     pub goal: Option<String>,
     pub goal_done: bool,
     pub model: Option<String>,
+    /// Names of saved pictures that show where the work stands; the
+    /// checkpoint keeps the versions current now.
+    pub visuals: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -132,6 +137,8 @@ pub struct CheckpointResult {
     pub checkpoint_id: i64,
     pub goal_id: Option<i64>,
     pub closed_goal: Option<String>,
+    /// The pictures attached: name and version.
+    pub visuals: Vec<(String, i64)>,
 }
 
 // Recognize the exact Codex app preamble in recorded root prompts. Every
@@ -588,6 +595,26 @@ impl Store {
                 )));
             }
         }
+        if c.visuals.len() > visual::MAX_ATTACHED {
+            return Err(Error::Invalid(format!(
+                "{} pictures, over the limit of {}; nothing was recorded",
+                c.visuals.len(),
+                visual::MAX_ATTACHED
+            )));
+        }
+        let mut pictures: Vec<visual::Visual> = Vec::new();
+        for name in &c.visuals {
+            let name = visual::clean_name(name)?;
+            let picture = self.visual(&c.project, &name, None)?.ok_or_else(|| {
+                Error::Invalid(format!(
+                    "no picture named \"{name}\" is saved in this project; nothing was recorded. \
+                     csm_save_visual saves one, csm_visual lists them"
+                ))
+            })?;
+            if !pictures.iter().any(|p| p.id == picture.id) {
+                pictures.push(picture);
+            }
+        }
         let now = now_ms();
         let event = |kind: &str, summary: String, detail: Option<String>| NewEvent {
             project: c.project.clone(),
@@ -617,12 +644,16 @@ impl Store {
                 detail.push(format!("{label}: {}", truncate(&item, MAX_ITEM_BYTES)));
             }
         }
+        // A version's own id: later versions saved under the name do not
+        // change what this checkpoint showed.
+        detail.extend(pictures.iter().map(|p| format!("{VISUAL_DETAIL}{}", p.id)));
         let detail = (!detail.is_empty()).then(|| detail.join("\n"));
         let checkpoint_id = self
             .record_at(event("checkpoint", c.summary, detail), now)?
             .ok_or_else(|| Error::Invalid("checkpoint was not recorded".into()))?;
         tx.commit()?;
-        Ok(CheckpointResult { checkpoint_id, goal_id, closed_goal })
+        let visuals = pictures.into_iter().map(|p| (p.name, p.version)).collect();
+        Ok(CheckpointResult { checkpoint_id, goal_id, closed_goal, visuals })
     }
 
     /// The latest goal, unless a later `goal_done` closed it.

@@ -182,16 +182,17 @@ pub fn tool_event(host: Host, payload: &Value, roots: &[String], failed: bool) -
 
 /// A shell command that runs csm's command line to save something.
 static SAVE_COMMAND: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)csm\w*(?:\.exe)?["']?\s+(?:--db\s+\S+\s+)?(save|checkpoint|decide)\b"#).unwrap()
+    Regex::new(r#"(?i)csm\w*(?:\.exe)?["']?\s+(?:--db\s+\S+\s+)?(save|checkpoint|decide|visual\s+save)\b"#).unwrap()
 });
 
 /// What a tool call saved for later sessions, if it saved anything: a
-/// memory, a checkpoint or a standing decision, through csm's tools or its
-/// command line.
+/// memory, a picture, a checkpoint or a standing decision, through csm's
+/// tools or its command line.
 pub fn saved(payload: &Value) -> Option<&'static str> {
     let tool = payload.get("tool_name")?.as_str()?;
     let named = |name: &str| tool == name || tool.strip_suffix(name).is_some_and(|server| server.ends_with("__"));
-    if let Some(name) = ["csm_save", "csm_checkpoint", "csm_decide"].into_iter().find(|name| named(name)) {
+    let tools = ["csm_save", "csm_save_visual", "csm_checkpoint", "csm_decide"];
+    if let Some(name) = tools.into_iter().find(|name| named(name)) {
         return Some(name);
     }
     if !matches!(tool, "Bash" | "PowerShell" | "shell" | "exec_command" | "local_shell") {
@@ -206,7 +207,8 @@ pub fn saved(payload: &Value) -> Option<&'static str> {
     match SAVE_COMMAND.captures(&command)?.get(1)?.as_str().to_ascii_lowercase().as_str() {
         "save" => Some("csm save"),
         "checkpoint" => Some("csm checkpoint"),
-        _ => Some("csm decide"),
+        "decide" => Some("csm decide"),
+        _ => Some("csm visual save"),
     }
 }
 
@@ -702,7 +704,10 @@ mod tests {
         assert_eq!(saved(&tool("mcp__csm__csm_save")), Some("csm_save"));
         assert_eq!(saved(&tool("mcp__my_csm__csm_checkpoint")), Some("csm_checkpoint"));
         assert_eq!(saved(&tool("csm_decide")), Some("csm_decide"));
-        for other in ["mcp__csm__csm_search", "mcp__csm__csm_brief", "mcp__other__not_csm_save", "Edit"] {
+        assert_eq!(saved(&tool("mcp__csm__csm_save_visual")), Some("csm_save_visual"));
+        for other in
+            ["mcp__csm__csm_search", "mcp__csm__csm_brief", "mcp__csm__csm_visual", "mcp__other__not_csm_save", "Edit"]
+        {
             assert!(saved(&tool(other)).is_none(), "{other}");
         }
 
@@ -712,7 +717,9 @@ mod tests {
         assert_eq!(saved(&shell("PowerShell", skill)), Some("csm checkpoint"));
         let full = "\"C:/Users/me/.csm/bin/csm.exe\" --db C:/tmp/x.db decide 'saves do not matter'";
         assert_eq!(saved(&shell("Bash", full)), Some("csm decide"));
-        for other in ["csm search lto", "csm status", "cargo test save", "echo csm_save"] {
+        let picture = "csm visual save C:/work/arena.png --name arena-layout --caption 'Arena'";
+        assert_eq!(saved(&shell("PowerShell", picture)), Some("csm visual save"));
+        for other in ["csm search lto", "csm status", "cargo test save", "echo csm_save", "csm visual show arena"] {
             assert!(saved(&shell("Bash", other)).is_none(), "{other}");
         }
         let patch = "*** Update File: docs/USAGE.md\n+run csm save to keep it";

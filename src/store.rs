@@ -6,9 +6,13 @@ use serde::Serialize;
 
 use crate::redact::redact;
 use crate::time::{iso, now_ms};
+use crate::visual::{self, VISUAL};
 use crate::{Error, Result};
 
 pub const KINDS: &[&str] = &["note", "lesson", "decision", "fact", "card"];
+/// What search and list can filter on: the kinds above, and the memories
+/// `csm_save_visual` keeps for saved pictures.
+pub const LISTED_KINDS: &[&str] = &["note", "lesson", "decision", "fact", "card", VISUAL];
 pub const MAX_CONTENT_CHARS: usize = 20_000;
 /// The project card: what the project is, where things live, how to build,
 /// test and run it. One per project, shown first in every briefing, so it is
@@ -161,6 +165,10 @@ pub struct Forgotten {
     pub links: usize,
     /// Decision board entries, withdrawals included.
     pub decisions: usize,
+    /// Stored files of saved pictures, every version.
+    pub pictures: usize,
+    /// Stored pictures that could not be removed, e.g. while open elsewhere.
+    pub pictures_left: Vec<PathBuf>,
     /// False when another csm process kept the write-ahead log busy, so
     /// copies of the deleted text may remain in it until that process exits.
     pub scrubbed: bool,
@@ -187,6 +195,32 @@ pub struct Filter<'a> {
 pub struct Store {
     pub(crate) conn: Connection,
     path: Option<PathBuf>,
+    /// Where saved pictures are copied: a folder beside the database file.
+    visuals: Option<PathBuf>,
+}
+
+/// What [`Store::delete_memory`] removed besides the memory.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Deleted {
+    /// Stored files of a saved picture's versions.
+    pub pictures: usize,
+    /// Those that could not be removed, e.g. while open elsewhere.
+    pub pictures_left: Vec<PathBuf>,
+}
+
+impl Deleted {
+    /// What the CLI and the MCP tool say about deleting memory `id`.
+    pub fn summary(&self, id: i64) -> String {
+        let mut text = match self.pictures {
+            0 => format!("Deleted #{id}."),
+            n => format!("Deleted #{id} and the {n} stored picture file(s) of its versions."),
+        };
+        if !self.pictures_left.is_empty() {
+            let left: Vec<String> = self.pictures_left.iter().map(|f| f.display().to_string()).collect();
+            text.push_str(&format!(" Still on disk, could not be removed: {}", left.join(", ")));
+        }
+        text
+    }
 }
 
 impl Store {
@@ -213,7 +247,8 @@ impl Store {
     fn init(conn: Connection, path: Option<PathBuf>) -> Result<Self> {
         // Zero freed pages so deleted memories do not linger on disk.
         conn.query_row("PRAGMA secure_delete = ON", [], |_| Ok(()))?;
-        let store = Store { conn, path };
+        let visuals = path.as_deref().and_then(visuals_dir_for);
+        let store = Store { conn, path, visuals };
         store.migrate()?;
         store.init_messaging()?;
         store.init_wake()?;
@@ -221,7 +256,20 @@ impl Store {
         store.init_decisions()?;
         store.init_claims()?;
         store.init_models()?;
+        store.init_visuals()?;
         Ok(store)
+    }
+
+    /// The folder saved pictures are copied to; none for a database that is
+    /// not a file.
+    pub fn visuals_dir(&self) -> Option<&Path> {
+        self.visuals.as_deref()
+    }
+
+    /// Keeps saved pictures in `dir` instead, e.g. for an in-memory database.
+    pub fn with_visuals_dir(mut self, dir: PathBuf) -> Self {
+        self.visuals = Some(dir);
+        self
     }
 
     fn migrate(&self) -> Result<()> {
@@ -260,6 +308,11 @@ impl Store {
     }
 
     pub fn save(&self, new: NewMemory) -> Result<Saved> {
+        if new.kind == VISUAL {
+            return Err(Error::Invalid(
+                "a visual is saved with its picture: csm_save_visual, or csm visual save on the command line".into(),
+            ));
+        }
         if !KINDS.contains(&new.kind.as_str()) {
             return Err(Error::Invalid(format!("kind must be one of: {}", KINDS.join(", "))));
         }
@@ -343,9 +396,9 @@ impl Store {
     }
 
     fn find_duplicate(&self, project: &str, hash: &str, content: &str) -> Result<Option<Memory>> {
-        let mut stmt = self
-            .conn
-            .prepare(&format!("SELECT {COLUMNS} FROM memories m WHERE m.project = ?1 AND m.content_hash = ?2"))?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM memories m WHERE m.project = ?1 AND m.content_hash = ?2 AND m.kind <> 'visual'"
+        ))?;
         let wanted = normalize_whitespace(content);
         let rows = stmt.query_map(params![project, hash], row_to_memory)?;
         for row in rows {
@@ -396,11 +449,13 @@ impl Store {
     }
 
     /// Decisions, lessons and anything marked important, most important
-    /// first. Not the card, which a briefing shows on its own.
+    /// first. Not the card or saved pictures, which a briefing shows on
+    /// their own.
     pub fn key_memories(&self, project: &str, limit: usize) -> Result<Vec<Memory>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM memories m
-             WHERE m.project = ?1 AND m.kind <> 'card' AND (m.kind IN ('decision', 'lesson') OR m.importance >= 4)
+             WHERE m.project = ?1 AND m.kind NOT IN ('card', 'visual')
+               AND (m.kind IN ('decision', 'lesson') OR m.importance >= 4)
              ORDER BY m.importance DESC, m.created_at DESC, m.id DESC
              LIMIT ?2"
         ))?;
@@ -445,14 +500,26 @@ impl Store {
 
     /// Deletes one memory. With `project`, only a memory in that project.
     pub fn delete(&self, id: i64, project: Option<&str>) -> Result<bool> {
-        let n = self
-            .conn
-            .execute("DELETE FROM memories WHERE id = ?1 AND (?2 IS NULL OR project = ?2)", params![id, project])?;
-        if n > 0 {
-            // Best effort: the deleted text is already unreachable.
-            let _ = self.flush_wal();
+        Ok(self.delete_memory(id, project)?.is_some())
+    }
+
+    /// Deletes one memory like [`Store::delete`]. A saved picture's memory
+    /// takes every version of the picture and their stored files with it.
+    /// `None` when there was no such memory.
+    pub fn delete_memory(&self, id: i64, project: Option<&str>) -> Result<Option<Deleted>> {
+        let tx = self.immediate()?;
+        let n =
+            tx.execute("DELETE FROM memories WHERE id = ?1 AND (?2 IS NULL OR project = ?2)", params![id, project])?;
+        if n == 0 {
+            return Ok(None);
         }
-        Ok(n > 0)
+        let files = self.picture_files("memory_id = ?1", [id])?;
+        tx.execute("DELETE FROM csm_visuals WHERE memory_id = ?1", [id])?;
+        tx.commit()?;
+        let pictures_left = visual::remove_pictures(&files).into_iter().map(|(file, _)| file).collect();
+        // Best effort: the deleted text is already unreachable.
+        let _ = self.flush_wal();
+        Ok(Some(Deleted { pictures: files.len(), pictures_left }))
     }
 
     pub fn count_project(&self, project: &str) -> Result<i64> {
@@ -469,12 +536,14 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Permanently removes every memory, journal event and mailbox for a project,
-    /// compacts the file and flushes the write-ahead log, so the deleted
-    /// text is not left behind on disk.
+    /// Permanently removes every memory, saved picture, journal event and
+    /// mailbox for a project, compacts the file and flushes the write-ahead
+    /// log, so the deleted text is not left behind on disk.
     pub fn forget_project(&self, project: &str) -> Result<Forgotten> {
         let tx = self.immediate()?;
         let memories = tx.execute("DELETE FROM memories WHERE project = ?1", [project])?;
+        let files = self.picture_files("project = ?1", [project])?;
+        tx.execute("DELETE FROM csm_visuals WHERE project = ?1", [project])?;
         let events = tx.execute("DELETE FROM events WHERE project = ?1", [project])?;
         tx.execute("DELETE FROM injections WHERE project = ?1", [project])?;
         tx.execute("DELETE FROM csm_file_touches WHERE project = ?1", [project])?;
@@ -494,9 +563,20 @@ impl Store {
         )?;
         let peers = tx.execute("DELETE FROM csm_peers WHERE project = ?1", [project])?;
         tx.commit()?;
+        let pictures_left = visual::remove_pictures(&files).into_iter().map(|(file, _)| file).collect();
         self.conn.execute_batch("INSERT INTO memories_fts (memories_fts) VALUES ('optimize'); VACUUM;")?;
         let scrubbed = self.flush_wal()?;
-        Ok(Forgotten { memories, events, messages, peers, links, decisions, scrubbed })
+        Ok(Forgotten {
+            memories,
+            events,
+            messages,
+            peers,
+            links,
+            decisions,
+            pictures: files.len(),
+            pictures_left,
+            scrubbed,
+        })
     }
 
     /// Copies the write-ahead log into the database and truncates it, so
@@ -571,7 +651,19 @@ fn row_to_memory(r: &Row) -> rusqlite::Result<Memory> {
     })
 }
 
-fn normalize_tags(tags: &[String]) -> Vec<String> {
+/// The folder pictures saved with a database file are copied to: beside the
+/// file, named after it, so `~/.csm/csm.db` keeps them in `~/.csm/csm-visuals`.
+fn visuals_dir_for(db: &Path) -> Option<PathBuf> {
+    let shown = db.to_string_lossy();
+    if shown.is_empty() || shown == ":memory:" || shown.starts_with("file:") {
+        return None;
+    }
+    let db = std::path::absolute(db).ok()?;
+    let stem = db.file_stem()?.to_string_lossy().into_owned();
+    Some(db.parent()?.join(format!("{stem}-visuals")))
+}
+
+pub(crate) fn normalize_tags(tags: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for tag in tags.iter().flat_map(|t| t.split(',')) {
         let tag = tag.trim().to_lowercase();
@@ -751,7 +843,17 @@ mod tests {
         store.save(new(OTHER, "note", "alpha elsewhere")).unwrap();
         assert_eq!(
             store.forget_project(P).unwrap(),
-            Forgotten { memories: 2, events: 0, messages: 0, peers: 0, links: 0, decisions: 0, scrubbed: true }
+            Forgotten {
+                memories: 2,
+                events: 0,
+                messages: 0,
+                peers: 0,
+                links: 0,
+                decisions: 0,
+                pictures: 0,
+                pictures_left: vec![],
+                scrubbed: true
+            }
         );
         let stats = store.stats(Some(P)).unwrap();
         assert_eq!((stats.memories, stats.projects, stats.project_memories), (1, 1, Some(0)));

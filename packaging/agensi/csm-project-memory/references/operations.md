@@ -6,15 +6,19 @@ Use an explicit absolute project path when working through an MCP server that mi
 
 | Purpose | Tool and arguments |
 | --- | --- |
-| Selected continuity context | `csm_brief(project)` |
+| Selected continuity context | `csm_brief(project, images)` |
 | Keyword search of saved memories | `csm_search(query, project, limit, kind)`; keep `all_projects` false |
 | Recent saved memories | `csm_list(project, limit, kind)` |
 | Version, database, counts | `csm_status(project)` |
 | One durable memory | `csm_save(content, project, kind, tags, importance, source)` |
-| Current handoff | `csm_checkpoint(summary, project, next, blockers, goal, goal_done)` |
+| One picture, copied from a file | `csm_save_visual(file, name, caption, notes, tags, importance, project)` |
+| A saved picture, or the list of them | `csm_visual(name, version, project)` |
+| Current handoff | `csm_checkpoint(summary, project, next, blockers, goal, goal_done, visuals)` |
 | Authorized removal of a saved memory | `csm_delete(id, project)` |
 
-These are argument summaries, not positional call syntax. `kind` is `note`, `lesson`, `decision`, `fact`, or `card` (the one project card every briefing opens with, at most 1,000 bytes); `tags`, `next`, and `blockers` are arrays of strings; importance ranges from 1 to 5. Save requires `content`; checkpoint requires `summary`. Goal fields are optional and should be omitted unless authorized. There is no journal MCP tool; use the CLI for raw journal inspection.
+These are argument summaries, not positional call syntax. `kind` is `note`, `lesson`, `decision`, `fact`, or `card` (the one project card every briefing opens with, at most 1,000 bytes); `tags`, `next`, `blockers`, and `visuals` are arrays of strings; importance ranges from 1 to 5. Save requires `content`; checkpoint requires `summary`. Goal fields are optional and should be omitted unless authorized. There is no journal MCP tool; use the CLI for raw journal inspection.
+
+Pictures are memories of kind `visual`, which `csm_search` and `csm_list` accept and `csm_save` does not. `csm_save_visual` requires an absolute path to a PNG or JPEG `file`, a `name` (lowercase letters, digits, `.`, `_`, and `-`, up to 64 bytes), and a `caption` of up to 300 bytes; `notes` hold up to 4,000 bytes of exact detail such as positions, sizes, or a scene path. CSM copies the file, scaled to at most 1,568 pixels on its longest side and 1 MB; it never captures a screen. Saving the same name again stores a new version and keeps the earlier ones. `csm_visual` with a name returns the current picture as an image, plus its caption, notes, and stored file path in text for hosts that drop images; `version` selects an earlier one, and no name lists them. `csm_brief` returns up to `images` pictures (0 to 2, default 2) of importance 3 or more as images; checkpoint `visuals` names up to three saved pictures.
 
 Save a stable principle with its reason and evidence. For example, an authorized decision record can explain the chosen database and the constraint that led to it. Avoid duplicating entire prompts or a changing task checklist. Search for an existing relevant record before adding a near-duplicate. A checkpoint instead describes current state: completed work, what was actually tested, what remains unverified, blockers, and the next useful step. Recording a checkpoint does not authorize executing its proposed next step.
 
@@ -34,6 +38,7 @@ $csmProject = 'C:\work\example-project'
 & $csmExe brief --project $csmProject --explain
 & $csmExe search 'database decision' --project $csmProject --limit 5
 & $csmExe journal --project $csmProject --limit 10
+& $csmExe visual list --project $csmProject
 ```
 
 Only run the following writes when the user has authorized the corresponding memory or checkpoint; replace the example text with verified, relevant content:
@@ -43,7 +48,7 @@ Only run the following writes when the user has authorized the corresponding mem
 & $csmExe checkpoint 'Local persistence is implemented; unit tests passed. Fresh-session recall remains unverified.' --next 'Verify recall in a fresh project session.' --project $csmProject
 ```
 
-CLI checkpoint accepts repeatable `--next` and `--blocker`. `--goal` and `--goal-done` are explicit goal changes. CLI search is keyword-based; failure to find a phrase is not proof that nothing was recorded. Inspect a bounded recent list or journal when needed. Avoid `--all` unless cross-project inspection is requested.
+A picture the user asked to keep is saved from its file with `visual save FILE --name NAME --caption TEXT`, plus optional `--notes`, `--tags`, and `--importance`; `visual show NAME` prints its record and stored path. CLI checkpoint accepts repeatable `--next`, `--blocker`, and `--visual`. `--goal` and `--goal-done` are explicit goal changes. CLI search is keyword-based; failure to find a phrase is not proof that nothing was recorded. Inspect a bounded recent list or journal when needed. Avoid `--all` unless cross-project inspection is requested.
 
 ## Isolated smoke test
 

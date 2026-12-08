@@ -95,7 +95,7 @@ impl Store {
                 params![id, project, new_files.join("\n"), rebase_summary(summary, &renamed)],
             )?;
         }
-        for table in ["injections", "csm_file_touches", "csm_peers", "csm_file_claims"] {
+        for table in ["injections", "csm_file_touches", "csm_peers", "csm_file_claims", "csm_visuals"] {
             tx.execute(&format!("UPDATE {table} SET project = ?2 WHERE project = ?1"), params![folder, project])?;
         }
         let decisions =

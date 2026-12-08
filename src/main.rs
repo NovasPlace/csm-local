@@ -9,6 +9,7 @@ use csm_local::journal::{Checkpoint, EventQuery, EVENT_KINDS};
 use csm_local::mcp::{inbox_json, message_json, wait_for_messages, Server};
 use csm_local::messaging::NewMessage;
 use csm_local::store::{Filter, NewMemory, Store};
+use csm_local::visual::{self, NewVisual, Picture};
 use csm_local::{hook, paths, project, setup, wake, Error, Result};
 
 #[derive(Parser)]
@@ -117,8 +118,16 @@ enum Command {
         /// Mark the current goal done
         #[arg(long)]
         goal_done: bool,
+        /// A saved picture that shows where the work stands, by name (repeatable, up to 3)
+        #[arg(long = "visual")]
+        visuals: Vec<String>,
         #[arg(long)]
         project: Option<PathBuf>,
+    },
+    /// Save, show or list pictures kept as project memories (only ever the file you name)
+    Visual {
+        #[command(subcommand)]
+        action: VisualCommand,
     },
     /// Put a standing decision you made on the project's board, which every session there sees
     Decide {
@@ -143,14 +152,14 @@ enum Command {
         #[arg(long)]
         project: Option<PathBuf>,
     },
-    /// Write memories and journal events as JSON to stdout (current project unless --all)
+    /// Write memories, journal events, decisions and saved pictures' records as JSON to stdout (current project unless --all)
     Export {
         #[arg(long)]
         project: Option<PathBuf>,
         #[arg(long)]
         all: bool,
     },
-    /// Permanently delete project memories, journal events, messaging peers, their messages and the decision board
+    /// Permanently delete project memories, saved pictures, journal events, messaging peers, their messages and the decision board
     Forget {
         #[arg(long)]
         project: PathBuf,
@@ -291,6 +300,51 @@ enum Command {
         /// Install Claude's native background wake hook (then opt in with `csm wake enable`)
         #[arg(long)]
         wakeup: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum VisualCommand {
+    /// Copy a PNG or JPEG file into csm's store as the current version of NAME
+    Save {
+        file: PathBuf,
+        /// Short name, e.g. arena-layout; the same name adds a new current version
+        #[arg(long)]
+        name: String,
+        /// What the picture shows, in a sentence
+        #[arg(long)]
+        caption: String,
+        /// Exact text that goes with it: coordinates, sizes, a scene file's path
+        #[arg(long)]
+        notes: Option<String>,
+        /// Comma-separated tags; left out, the current version's stay
+        #[arg(long, value_delimiter = ',')]
+        tags: Option<Vec<String>>,
+        /// 1 (trivia) to 5 (critical); left out, the current version's stays, or 3
+        #[arg(long)]
+        importance: Option<i64>,
+        #[arg(long)]
+        project: Option<PathBuf>,
+    },
+    /// Show a saved picture's caption, notes, versions and stored file
+    Show {
+        name: String,
+        /// An earlier version; the current one by default
+        #[arg(long)]
+        version: Option<i64>,
+        #[arg(long)]
+        project: Option<PathBuf>,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the project's saved pictures, current versions
+    List {
+        #[arg(long)]
+        project: Option<PathBuf>,
+        /// Print every version as JSON
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -530,10 +584,8 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Command::Delete { id } => {
-            if !store.delete(id, None)? {
-                return Err(Error::Invalid(format!("no memory #{id}")));
-            }
-            println!("Deleted #{id}.");
+            let deleted = store.delete_memory(id, None)?.ok_or_else(|| Error::Invalid(format!("no memory #{id}")))?;
+            println!("{}", deleted.summary(id));
         }
         Command::Brief { project, budget, explain } => {
             let project = resolve_project(&store, project)?;
@@ -596,7 +648,7 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
         }
-        Command::Checkpoint { summary, next, blocker, goal, goal_done, project } => {
+        Command::Checkpoint { summary, next, blocker, goal, goal_done, visuals, project } => {
             let result = store.checkpoint(Checkpoint {
                 project: resolve_project(&store, project)?,
                 host: "cli".into(),
@@ -607,12 +659,57 @@ fn run(cli: Cli) -> Result<()> {
                 goal,
                 goal_done,
                 model: None,
+                visuals,
             })?;
             println!("Checkpoint #{} recorded.", result.checkpoint_id);
             if let Some(closed) = result.closed_goal {
                 println!("Closed goal: {closed}");
             }
+            for (name, version) in result.visuals {
+                println!("Picture: \"{name}\" v{version}");
+            }
         }
+        Command::Visual { action } => match action {
+            VisualCommand::Save { file, name, caption, notes, tags, importance, project } => {
+                let source = absolute_paths(&[file.display().to_string()])?.remove(0);
+                let picture = Picture::from_file(std::path::Path::new(&source))?;
+                let saved = store.save_visual(NewVisual {
+                    project: resolve_project(&store, project)?,
+                    name,
+                    caption,
+                    notes,
+                    tags,
+                    importance,
+                    source: Some(source),
+                    picture,
+                    model: None,
+                })?;
+                println!("{}", saved.summary());
+            }
+            VisualCommand::Show { name, version, project, json } => {
+                let project = resolve_project(&store, project)?;
+                let name = visual::clean_name(&name)?;
+                let picture = store
+                    .visual(&project, &name, version)?
+                    .ok_or_else(|| Error::Invalid(format!("no picture \"{name}\" saved for {project}")))?;
+                if json {
+                    print_json(&picture);
+                } else {
+                    println!("{}", picture.describe(&store.visual_versions(&project, &name)?));
+                    if let (_, Some(note)) = picture.load() {
+                        println!("{note}");
+                    }
+                }
+            }
+            VisualCommand::List { project, json } => {
+                let project = resolve_project(&store, project)?;
+                if json {
+                    print_json(&store.visual_history(Some(&project))?);
+                } else {
+                    println!("{}", visual::list_text(&store.visuals(&project)?));
+                }
+            }
+        },
         Command::Decide { decision, withdraw, project } => {
             let project = resolve_project(&store, project)?;
             let decided = store.decide(&project, decision.as_deref(), withdraw, "cli", now_ms())?;
@@ -640,6 +737,11 @@ fn run(cli: Cli) -> Result<()> {
             println!("memories total: {} across {} project(s)", stats.memories, stats.projects);
             println!("journal events in this project: {}", stats.events);
             println!("standing decisions in this project: {}", store.decisions(&project)?.len());
+            let (pictures, versions) = store.visual_counts(&project)?;
+            println!("saved pictures in this project: {pictures} ({versions} versions)");
+            if let Some(dir) = store.visuals_dir() {
+                println!("picture folder: {}", dir.display());
+            }
             if let Some((host, bytes, _)) = store.last_injection()? {
                 println!("last briefing injected: {bytes} bytes via {host}");
             }
@@ -701,6 +803,7 @@ fn run(cli: Cli) -> Result<()> {
                 "memories": store.export(scope)?,
                 "events": events,
                 "decisions": store.decision_history(scope)?,
+                "visuals": store.visual_history(scope)?,
             }));
         }
         Command::Forget { project, yes } => {
@@ -711,6 +814,7 @@ fn run(cli: Cli) -> Result<()> {
             let links =
                 store.links()?.into_iter().filter(|(folder, into)| *folder == project || *into == project).count();
             let decisions = store.decision_history(Some(&project))?.len();
+            let pictures = store.stored_pictures(&project)?.len();
             if yes {
                 // Always scrub, even with nothing left to delete: a run that
                 // was blocked by another process finishes here.
@@ -721,6 +825,7 @@ fn run(cli: Cli) -> Result<()> {
                     && forgotten.peers == 0
                     && forgotten.links == 0
                     && forgotten.decisions == 0
+                    && forgotten.pictures == 0
                 {
                     println!("Nothing is stored for {project}.");
                 } else {
@@ -740,6 +845,13 @@ fn run(cli: Cli) -> Result<()> {
                     if forgotten.decisions > 0 {
                         println!("Also deleted {} decision board entries.", forgotten.decisions);
                     }
+                    if forgotten.pictures > 0 {
+                        println!("Also deleted {} stored picture file(s).", forgotten.pictures);
+                    }
+                }
+                if !forgotten.pictures_left.is_empty() {
+                    let left: Vec<String> = forgotten.pictures_left.iter().map(|f| f.display().to_string()).collect();
+                    println!("These stored pictures could not be removed and are still on disk: {}", left.join(", "));
                 }
                 if !forgotten.scrubbed {
                     println!(
@@ -748,7 +860,14 @@ fn run(cli: Cli) -> Result<()> {
                          to finish scrubbing."
                     );
                 }
-            } else if memories == 0 && events == 0 && messages == 0 && peers == 0 && links == 0 && decisions == 0 {
+            } else if memories == 0
+                && events == 0
+                && messages == 0
+                && peers == 0
+                && links == 0
+                && decisions == 0
+                && pictures == 0
+            {
                 println!("Nothing is stored for {project}.");
             } else {
                 println!(
@@ -762,6 +881,9 @@ fn run(cli: Cli) -> Result<()> {
                 }
                 if decisions > 0 {
                     println!("Would also delete {decisions} decision board entries.");
+                }
+                if pictures > 0 {
+                    println!("Would also delete {pictures} stored picture file(s).");
                 }
             }
         }

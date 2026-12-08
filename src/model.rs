@@ -88,6 +88,15 @@ impl Store {
                 params![model, memory, project],
             )?;
         }
+        // A saved picture's memory, above, and the version just added.
+        if let Some(memory) = id(&SAVED_VISUAL) {
+            stamped += self.conn.execute(
+                "UPDATE csm_visuals SET model = ?1
+                 WHERE id = (SELECT MAX(id) FROM csm_visuals WHERE memory_id = ?2 AND project = ?3)
+                   AND (model IS NULL OR model = '')",
+                params![model, memory, project],
+            )?;
+        }
         // A checkpoint that sets or closes a goal writes those rows at the
         // same instant.
         if let Some(checkpoint) = id(&SAVED_CHECKPOINT) {
@@ -111,6 +120,7 @@ impl Store {
 /// What csm's tools and command line say when they have written a record.
 /// "Already saved as #4" and "Already on the board as #4" wrote nothing.
 static SAVED_MEMORY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bSaved #(\d+)").unwrap());
+static SAVED_VISUAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\bSaved #(\d+) \(visual ""#).unwrap());
 static SAVED_CHECKPOINT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bCheckpoint #(\d+) recorded").unwrap());
 static SAVED_DECISION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bRecorded standing decision #(\d+)").unwrap());
 

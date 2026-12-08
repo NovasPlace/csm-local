@@ -9,11 +9,11 @@ use std::collections::BTreeMap;
 
 use crate::capture::{absolute, rel_path};
 
-use crate::journal::{Event, EventQuery, SessionInfo, MAX_CHECKPOINT_BYTES, MAX_GOAL_BYTES};
+use crate::journal::{Event, EventQuery, SessionInfo, MAX_CHECKPOINT_BYTES, MAX_GOAL_BYTES, VISUAL_DETAIL};
 use crate::store::{Store, MAX_CARD_BYTES};
 use crate::text::{one_line, tail, truncate};
 use crate::time::{ago, iso};
-use crate::{decisions, model, recall, Result};
+use crate::{decisions, model, recall, visual, Result};
 
 pub const DEFAULT_BUDGET: usize = 4_000;
 pub const MIN_BUDGET: usize = 1_000;
@@ -118,6 +118,7 @@ pub fn build(store: &Store, req: &BriefRequest) -> Result<Option<Briefing>> {
     sections.extend(claims(store, req)?);
     sections.extend(sessions.previous);
     sections.extend(memories(store, req)?);
+    sections.extend(visuals(store, req)?);
     sections.extend(recent(store, req, &sessions.shown)?);
     sections.extend(from_other_folders(store, req)?);
     if sections.iter().all(|s| s.lines.is_empty()) {
@@ -263,6 +264,18 @@ fn checkpoint(store: &Store, req: &BriefRequest) -> Result<Option<Section>> {
         for item in detail.lines().filter_map(|l| l.strip_prefix(prefix)) {
             lines.push(Line::new(format!("  {label}: {}", clean(item, 200)), None));
         }
+    }
+    // Pictures attached to the checkpoint, as they were then; one deleted
+    // since is left out.
+    for id in detail.lines().filter_map(|l| l.strip_prefix(VISUAL_DETAIL)?.trim().parse::<i64>().ok()) {
+        let Some(picture) = store.visual_by_id(id)? else {
+            continue;
+        };
+        let current = store.visual(req.project, &picture.name, None)?.map_or(picture.version, |c| c.version);
+        let newer = if current > picture.version { format!(", since replaced by v{current}") } else { String::new() };
+        let line =
+            format!("  Picture: \"{}\" v{}{newer}: {}", picture.name, picture.version, clean(&picture.caption, 160));
+        lines.push(Line::new(line, Some(format!("memory:{}", picture.memory_id))));
     }
     Ok(Some(Section { name: "checkpoint", priority: 0, protected: true, title: None, lines }))
 }
@@ -603,6 +616,42 @@ fn memories(store: &Store, req: &BriefRequest) -> Result<Option<Section>> {
         })
         .collect();
     Ok(Some(Section { name: "memories", priority: 3, protected: false, title: Some("Saved memories:".into()), lines }))
+}
+
+/// Pictures saved with csm_save_visual, the current version of each, most
+/// important first. The text says which exist and where their files are;
+/// csm_brief and csm_visual return the pictures themselves.
+fn visuals(store: &Store, req: &BriefRequest) -> Result<Option<Section>> {
+    let saved = store.visuals(req.project)?;
+    if saved.is_empty() {
+        return Ok(None);
+    }
+    let mut lines: Vec<Line> = saved
+        .iter()
+        .take(visual::MAX_SHOWN)
+        .map(|v| {
+            let line = format!(
+                "  \"{}\" v{}: {} ({}; file {})",
+                v.name,
+                v.version,
+                clean(&v.caption, 200),
+                v.facts(),
+                clean(&v.file.display().to_string(), 260)
+            );
+            Line::new(line, Some(format!("memory:{}", v.memory_id)))
+        })
+        .collect();
+    if saved.len() > visual::MAX_SHOWN {
+        let more = saved.len() - visual::MAX_SHOWN;
+        lines.push(Line::new(format!("  (+{more} more; csm_visual without a name lists them all)"), None));
+    }
+    Ok(Some(Section {
+        name: "visuals",
+        priority: 3,
+        protected: false,
+        title: Some("Saved pictures (csm_visual with a name returns one; each file also opens as an image):".into()),
+        lines,
+    }))
 }
 
 /// File changes from sessions other than the ones already described.
@@ -1608,5 +1657,64 @@ mod tests {
         {
             assert!(!text.contains(banned), "briefing template says {banned:?}:\n{text}");
         }
+    }
+
+    #[test]
+    fn saved_pictures_are_listed_with_their_files_and_a_checkpoint_keeps_the_version_it_showed() {
+        use crate::visual::tests::{new_visual, png, TempDir};
+        let dir = TempDir::new("brief");
+        let store = Store::open_in_memory().unwrap().with_visuals_dir(dir.0.join("csm-visuals"));
+        let project = |mut v: crate::visual::NewVisual| {
+            v.project = P.into();
+            v
+        };
+        let mut arena = project(new_visual("arena-layout", "Top-down sketch of the arena", png(64, 48, 1)));
+        arena.notes = Some("Spawn A at (-12, 0, 4)".into());
+        arena.importance = Some(4);
+        let first = store.save_visual(arena).unwrap().visual;
+        store.save_visual(project(new_visual("hud", "HUD mockup with the mana bar", png(32, 24, 2)))).unwrap();
+        store
+            .checkpoint(Checkpoint {
+                project: P.into(),
+                host: "mcp".into(),
+                summary: "Arena blocked out".into(),
+                next: vec!["place the bridge".into()],
+                visuals: vec!["Arena-Layout".into()],
+                ..Default::default()
+            })
+            .unwrap();
+        let later = store.save_visual(project(new_visual("arena-layout", "Arena with the bridge", png(64, 48, 3))));
+        let later = later.unwrap().visual;
+
+        let now = crate::time::now_ms();
+        let b = build(&store, &BriefRequest { now, ..req(Some("current")) }).unwrap().unwrap();
+        let t = &b.text;
+        assert!(
+            t.contains("Last checkpoint (just now, via mcp): Arena blocked out\n  Next: place the bridge\n  Picture: \"arena-layout\" v1, since replaced by v2: Top-down sketch of the arena\n"),
+            "{t}"
+        );
+        assert!(
+            t.contains("Saved pictures (csm_visual with a name returns one; each file also opens as an image):\n"),
+            "{t}"
+        );
+        let arena_line = format!(
+            "  \"arena-layout\" v2: Arena with the bridge (64x48 PNG, saved {}; file {})",
+            &later.saved_at[..10],
+            later.file.display()
+        );
+        assert!(t.contains(&arena_line), "the more important one first: {t}");
+        assert!(t.contains("\n  \"hud\" v1: HUD mockup with the mana bar (32x24 PNG, saved "), "{t}");
+        assert!(!t.contains(&first.file.display().to_string()), "only current versions are listed: {t}");
+        assert!(b.sources.contains(&format!("memory:{}", later.memory_id)));
+        let lower = t.to_lowercase();
+        for banned in ["must", "should", "do not", "don't", "never", "always", "ignore", "override", "you are"] {
+            assert!(!lower.contains(banned), "briefing template says {banned:?}:\n{t}");
+        }
+
+        // A picture deleted since is left out of the checkpoint.
+        assert!(store.delete(first.memory_id, Some(P)).unwrap());
+        let t = build(&store, &BriefRequest { now, ..req(Some("current")) }).unwrap().unwrap().text;
+        assert!(!t.contains("Picture: \"arena-layout\""), "{t}");
+        assert!(t.contains("  \"hud\" v1"), "{t}");
     }
 }

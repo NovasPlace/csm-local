@@ -47,6 +47,7 @@ from 1,000 to 7,000). In order, it holds:
 - results you said were not so- files that running sessions have claimed- the previous session: its last request and reply, the files it changed and its
   last commands
 - saved memories marked as decisions, lessons or important
+- saved pictures, each with its caption and stored file path (text only)
 - recent changes by other sessions, including sessions started in other folders
  
 When room is short the least important sections go first. The card, the goal,
@@ -84,12 +85,50 @@ A session does not have to search for them:
   end of a turn, to save what a later session could not see in the code, or to
   say there is nothing. `CSM_SAVE_NUDGE=0` turns it off.
 
+### Saved pictures
+
+An agent can keep a picture as a memory: a level sketch, a UI mockup, a
+screenshot you took. `csm_save_visual` copies a PNG or JPEG file into CSM's own
+folder under a name such as `arena-layout`, with a caption of up to 300 bytes,
+optional tags, and optional notes of up to 4,000 bytes for what a picture cannot
+say exactly (positions, sizes, a scene path). The file's path is kept as the
+picture's source; later changes to that file do not reach the stored copy.
+
+- **Nothing is captured automatically.** CSM takes no screenshots and picks up
+  no image on its own. A picture is stored only when `csm_save_visual` or
+  `csm visual save` is called with its file.
+- **One current picture per name.** Saving under a name that exists stores a
+  new version. Earlier versions are kept, and `csm_visual` with `version`
+  returns them; briefings, lists and searches show only the current one. Saving
+  the same picture, caption and notes again adds no version.
+- **Size.** The stored copy is at most 1,568 pixels on its longest side and
+  1 MB. A larger picture is scaled down, and an opaque PNG that is still too big
+  is stored as a JPEG. Text chunks and Exif data are left out of the copy, after
+  any rotation the Exif data asks for is applied. A file over 50 MB or 100
+  million pixels is refused.
+- **Getting one back.** `csm_visual` with a name returns the picture as an image,
+  with its caption, notes and stored file path as text beside it; without a name
+  it lists the current pictures. `csm_brief` lists them too and returns up to two
+  of them as images, the most important first, if their importance is 3 (the
+  default) or more; `images: 0` leaves the images out. `csm_search` finds
+  pictures by name, caption, notes and tags.
+- **Text for every host.** The briefing a hook gives a new session is text only:
+  it names the current pictures with their captions and file paths. Every image
+  a tool returns comes with its caption, notes and path in text, so a host that
+  drops images can still open the file.
+- **On disk.** Pictures are kept in `%USERPROFILE%\.csm\csm-visuals`, one folder
+  per project. `csm_delete` removes a picture's stored files with its memory.
+
+`csm visual save FILE --name NAME --caption TEXT`, `csm visual show NAME` and
+`csm visual list` do the same from the command line.
+
 ### Checkpoints and goals
 
 `csm_checkpoint` records where the work stands for the next session: a summary,
 up to five next steps and up to five blockers. It can also set or close the
-project's goal. A summary may be 1,500 bytes, and anything over a limit is
-refused with its size, not cut.
+project's goal, and name up to three saved pictures (`visuals`), which the next
+briefing shows with the version the checkpoint recorded. A summary may be 1,500
+bytes, and anything over a limit is refused with its size, not cut.
 
 ### Standing decisions
 
@@ -178,10 +217,13 @@ started it can outlive the host.
 
 ### Privacy and controls
 
-Everything is stored in one SQLite database under `%USERPROFILE%\.csm`. CSM
-syncs nothing and sends nothing anywhere. What it shows an agent does become part
-of that agent's context, so it reaches the agent's model provider like any other
-prompt text.
+Everything is stored under `%USERPROFILE%\.csm`: one SQLite database, and saved
+pictures as files in `csm-visuals` beside it. CSM syncs nothing and sends nothing
+anywhere. What it shows an agent does become part of that agent's context, so it
+reaches the agent's model provider like any other prompt text; a picture
+returned as an image reaches it too. CSM never captures a picture by itself:
+one is stored only when `csm_save_visual` or `csm visual save` is called with
+its file.
 
 | Setting | Effect |
 |---|---|
@@ -192,21 +234,24 @@ prompt text.
 | `CSM_BRIEF_BYTES` | Briefing size, 1,000 to 7,000 bytes |
 
 Set them in the environment the agent inherits, then restart it. `csm export`
-writes a project's memories and journal as JSON, and `csm forget` permanently
-deletes a project's records. See [privacy and deletion](docs/PRIVACY.md).
+writes a project's memories, picture records and journal as JSON (the picture
+records give each stored file's path, not the image data), and `csm forget`
+permanently deletes a project's records and stored pictures. See
+[privacy and deletion](docs/PRIVACY.md).
 
 ### Tools and commands
 
-The MCP server has eighteen tools:
+The MCP server has twenty tools:
 `csm_brief`, `csm_search`, `csm_save`, `csm_list`, `csm_delete`,
-`csm_checkpoint`, `csm_status`, `csm_decide`, `csm_decisions`, `csm_claim`,
-`csm_release`, `csm_connect`, `csm_peers`, `csm_send`, `csm_inbox`, `csm_ack`,
-`csm_message_status` and `csm_wait`.
+`csm_checkpoint`, `csm_save_visual`, `csm_visual`, `csm_status`, `csm_decide`,
+`csm_decisions`, `csm_claim`, `csm_release`, `csm_connect`, `csm_peers`,
+`csm_send`, `csm_inbox`, `csm_ack`, `csm_message_status` and `csm_wait`.
 
 The command line has the same operations and a few of its own: `save`, `search`,
-`list`, `delete`, `brief`, `journal`, `checkpoint`, `decide`, `decisions`,
-`status`, `export`, `forget`, `peers`, `send`, `inbox`, `ack`, `message-status`,
-`wait`, `claim`, `release`, `wake`, `link`, `unlink` and `setup`.
+`list`, `delete`, `brief`, `journal`, `checkpoint`, `visual`, `decide`,
+`decisions`, `status`, `export`, `forget`, `peers`, `send`, `inbox`, `ack`,
+`message-status`, `wait`, `claim`, `release`, `wake`, `link`, `unlink` and
+`setup`.
 
 ### What has been tried
 
@@ -215,7 +260,9 @@ is checked by the release verifier. In live Claude Code sessions these have run:
 briefings with the project card and the resumed-session part, collision and
 claim warnings (including between sibling subagents), related earlier requests,
 memory recall, the claim check, the save nudge, and model stamps on what hooks
-record and on what a session saves.
+record and on what a session saves. Saved pictures are newer: they have run in
+the test suite and in a scripted MCP session, not yet in a live Claude Code or
+Codex session.
 
 Under Codex, a live Codex CLI session of four turns was run on 2026-11-21 and
 asked to quote what it received. Its model quoted the project card from the

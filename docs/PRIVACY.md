@@ -3,8 +3,10 @@
 CSM itself has no network client, hosted storage, telemetry, or account system.
 Its database is local SQLite at `%USERPROFILE%\.csm\csm.db` by default. `CSM_HOME`
 changes the storage directory; `CSM_DB` or `--db` can select a different database.
-CSM does not encrypt the database. Protect it with your normal filesystem and
-device security, and include it in your own backup policy if needed.
+Saved pictures are image files in a folder beside the database, named after it:
+`%USERPROFILE%\.csm\csm-visuals` by default. CSM does not encrypt the database or
+the pictures. Protect them with your normal filesystem and device security, and
+include them in your own backup policy if needed.
 
 Briefings and tool results are passed to your chosen coding agent. That agent
 may send this context to its model provider under its own settings and policies.
@@ -18,6 +20,19 @@ These are not full transcripts. Saved memories and checkpoints contain the
 content the user or agent deliberately supplies. Common credential patterns are
 redacted, but redaction is best-effort and is not a guarantee that every secret
 will be recognized. Avoid saving secrets or confidential material unnecessarily.
+
+Pictures are never captured automatically. CSM takes no screenshots and stores
+no image from the screen, the clipboard, prompts or tool output. A picture is
+stored only when an agent calls `csm_save_visual`, or you run
+`csm visual save`, with the path of a PNG or JPEG file. CSM then keeps its own
+copy, at most 1,568 pixels on its longest side and 1 MB, without the file's Exif, XMP and IPTC
+metadata, text chunks and comments, together with a caption, optional notes and
+tags, and the original file's path. The caption and notes are redacted like any
+memory; the picture itself is not examined, so text visible in it is kept as it
+is. Saving under the same name again keeps the earlier versions until the memory
+is deleted. A picture returned by `csm_visual` or `csm_brief` goes to the agent
+as an image and so reaches its model provider; briefings delivered by hooks name
+pictures in text and contain no image data.
 
 Each record also carries the name of the model the session was running as, when
 known: Codex names it in every hook event, and for Claude Code the hook reads it
@@ -77,8 +92,9 @@ budget.
 Automatic journal records are pruned in bounded batches during session starts
 using 90-day and 5,000-event-per-project thresholds; requests and replies age
 out at 90 days and do not count toward the 5,000. This does not guarantee
-immediate deletion at a fixed age. Saved memories and agent-authored goals/checkpoints
-are retained until explicitly deleted. App-generated suggestion sessions remain
+immediate deletion at a fixed age. Saved memories, saved pictures with all their
+versions, and agent-authored goals/checkpoints are retained until explicitly
+deleted. App-generated suggestion sessions remain
 in raw records but are filtered from briefings when their identifying prompts
 are present.
 
@@ -92,12 +108,15 @@ $project = (Get-Location).Path
 & $csm status --project $project
 & $csm list --project $project
 & $csm journal --project $project
+& $csm visual list --project $project
 # Export contains project text; choose a private destination.
 & $csm export --project $project | Set-Content -LiteralPath .\csm-export.json -Encoding utf8
 ```
 
 Export is JSON for inspection and portability; this release has no import command.
-It includes memories, journal records and decision board entries, not mailbox tables. Use `peers`,
+It includes memories, journal records, decision board entries and picture records
+(each version's caption, notes, size, source and stored file path, not the image
+data), not mailbox tables. Use `peers`,
 `inbox`, and `message-status` to inspect messaging. A database backup includes all
 tables, including retained message history.
 For a restorable database backup, stop agents and CSM processes and copy the data
@@ -115,7 +134,9 @@ directory as described in the recovery guide, or use a SQLite-aware backup tool.
 
 This removes saved memories, checkpoints, journal events, standing decisions,
 file claims, messaging peers, and messages to or from that project in the
-selected database. Use version 0.2 or
+selected database, and the stored files of its saved pictures; the preview counts
+those files, and any that cannot be removed are listed by path. `delete` on a
+picture's memory removes the files of all its versions. Use version 0.2 or
 later to include mailbox data. It does not erase exports, filesystem backups, agent
 transcripts or information already sent to a model provider. If CSM reports that
 database scrubbing was incomplete because another connection is busy, close the
