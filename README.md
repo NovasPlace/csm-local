@@ -36,20 +36,25 @@ kept for 90 days. `csm journal` shows it.
 Each record carries the model that wrote it, when CSM knows it. The model is read
 again at every hook event, so a model switched mid-session is picked up, and a
 subagent is recorded with its own model.
+
 ### Session briefing
 
 A new session starts with a briefing of at most 4,000 bytes (`CSM_BRIEF_BYTES`,
 from 1,000 to 7,000). In order, it holds:
 
-- the project card- the project's current goal
-- your standing decisions- the last checkpoint, with its next steps and blockers
+- the project card
+- the project's current goal
+- your standing decisions
+- the last checkpoint, with its next steps and blockers
 - the last failed command or test that has not passed since
-- results you said were not so- files that running sessions have claimed- the previous session: its last request and reply, the files it changed and its
+- results you said were not so
+- files that running sessions have claimed
+- the previous session: its last request and reply, the files it changed and its
   last commands
 - saved memories marked as decisions, lessons or important
 - saved pictures, each with its caption and stored file path (text only)
 - recent changes by other sessions, including sessions started in other folders
- 
+
 When room is short the least important sections go first. The card, the goal,
 the decisions and the checkpoint are kept, and a long checkpoint is shortened
 before a decision is dropped.
