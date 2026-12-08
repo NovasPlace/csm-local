@@ -1,4 +1,4 @@
-# Unreleased — saved pictures
+# Unreleased — saved pictures, a checkpoint per session, a pinned board
 
 Not released yet; the build still calls itself 0.4.0. The runtime exposes twenty
 MCP tools.
@@ -18,10 +18,36 @@ MCP tools.
   database. `delete` and `forget` remove the files; `export` lists the picture
   records, not the image data.
 
-The pictures' table is added when a database is opened and the schema version
-stays at 3, so a 0.4.0 process still running keeps working and sees a picture as
-a memory of kind `visual`. A picture it deletes leaves its files on disk until
-`csm forget` from a newer build. Restart hosts to load the two new tools.
+- **A checkpoint per session.** A checkpoint records the session that wrote it:
+  the MCP server stamps a connected session's, and the session's hook stamps one
+  it sees made through `csm_checkpoint` or `csm checkpoint`. The briefing shows
+  the last checkpoint with its session, and beside it the newest checkpoint of up
+  to two other sessions that were working at the same time, each with that
+  session's last request. Before, sessions working side by side overwrote each
+  other's handoff. Decisions recorded through the MCP server or the command line
+  name the session that recorded them too.
+- **A pinned board.** `csm_decide` takes `pinned`: a pinned decision is a
+  standing rule, listed first in briefings and `csm_decisions`, and one already
+  on the board is pinned or unpinned by giving its text. `withdraw` takes a list
+  of up to 50 ids, so several decisions can be merged into one; a replacement
+  keeps their pin. On the command line: `csm decide --pin`, `--unpin` and a
+  repeatable `--withdraw`.
+- **Decisions come up with the work.** A briefing names eight decisions, pinned
+  first and then the newest. The rest come up like saved memories: up to three
+  that match a request the user types, and those that name a file an agent is
+  about to edit, once per session. `CSM_RECALL=0` turns this off with the rest
+  of recall.
+- **Board nudge.** When a board holds more than 30 decisions and none is pinned,
+  or more than eight are pinned, a session is sent back once at the end of a
+  turn to offer the user to tidy it, at most once a week per project.
+  `CSM_BOARD_NUDGE=0` turns it off.
+
+The pictures' table and the decisions' `pinned` column are added when a
+database is opened and the schema version stays at 3, so a 0.4.0 process still
+running keeps working: it sees a picture as a memory of kind `visual`, and a
+pinned decision as an ordinary one. A picture it deletes leaves its files on
+disk until `csm forget` from a newer build. Restart hosts to load the two new
+tools and the new `csm_decide` options.
 
 # CSM Local 0.4.0 — 2026-11-28
 

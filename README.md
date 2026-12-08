@@ -44,8 +44,10 @@ from 1,000 to 7,000). In order, it holds:
 
 - the project card
 - the project's current goal
-- your standing decisions
+- your standing decisions, pinned ones first
 - the last checkpoint, with its next steps and blockers
+- the newest checkpoints of up to two other sessions that were working at the
+  same time, each with that session's last request
 - the last failed command or test that has not passed since
 - results you said were not so
 - files that running sessions have claimed
@@ -56,8 +58,8 @@ from 1,000 to 7,000). In order, it holds:
 - recent changes by other sessions, including sessions started in other folders
 
 When room is short the least important sections go first. The card, the goal,
-the decisions and the checkpoint are kept, and a long checkpoint is shortened
-before a decision is dropped.
+the decisions and the last checkpoint are kept, and a long checkpoint is
+shortened before a decision is dropped.
 
 After a compaction or a resume, the briefing describes the session itself in
 place of the one before it: its last request and reply, the project files it
@@ -135,14 +137,41 @@ project's goal, and name up to three saved pictures (`visuals`), which the next
 briefing shows with the version the checkpoint recorded. A summary may be 1,500
 bytes, and anything over a limit is refused with its size, not cut.
 
+A checkpoint records the session that wrote it when CSM can tell: the MCP server
+does for a session that called `csm_connect`, and the session's own hook does
+when it sees the call (`csm setup --messaging`, or `csm checkpoint` run in a
+shell). Sessions working side by side then keep a checkpoint each. The briefing
+shows the last one with the session that wrote it, and beside it the newest
+checkpoint of up to two other sessions that were at work while that session was.
+A session that stopped before that one started is left out, since that one's
+briefing already had its checkpoint.
+
 ### Standing decisions
 
 A decision you tell one session reaches every session in the
 project. `csm_decide` puts it on the project's board. Each session's briefing
 lists the board, and a running session is told about a new or withdrawn decision
-on its next prompt or tool call, once. Entries are at most 300 bytes, are never
-edited in place, and say who recorded them. Withdrawing takes a decision back or
-replaces it. `csm_decisions` lists the whole board.
+on its next prompt or tool call, once. Entries are at most 300 bytes and say who
+recorded them, and what they say is never edited in place. `csm_decisions` lists
+the whole board.
+
+- **Pinned rules.** A pinned decision is a standing rule: briefings and
+  `csm_decisions` list pinned decisions first, then the newest. `pinned` pins a
+  new decision, or pins or unpins one already on the board when given its text.
+- **Answers.** A briefing names eight decisions. The others come up when they
+  bear on the work: up to three that match a request you type, and any that name
+  a file an agent is about to edit, each once per session, like saved memories.
+  `CSM_RECALL=0` turns this off.
+- **Withdrawing and merging.** `withdraw` takes up to 50 decisions back at once.
+  With a new decision, the new one replaces them all, which merges several into
+  one, and keeps their pin unless told otherwise.
+- **Board nudge.** When a board holds more than 30 decisions and none is pinned,
+  or more than eight are pinned, a session is sent back once at the end of a
+  turn to offer you, in one line, to tidy it. It changes the board only as you
+  say. This happens at most once a week per project. `CSM_BOARD_NUDGE=0` turns
+  it off.
+
+From the command line: `csm decide TEXT [--pin | --unpin] [--withdraw ID,...]`.
 
 ### Earlier requests and reported results
 
@@ -233,9 +262,10 @@ its file.
 | Setting | Effect |
 |---|---|
 | `CSM_CAPTURE_TEXT=0` | Requests and replies are recorded without their words |
-| `CSM_RECALL=0` | No related earlier requests and no memory recall |
+| `CSM_RECALL=0` | No related earlier requests, and no memory or decision recall |
 | `CSM_CLAIM_CHECK=0` | No claim check |
 | `CSM_SAVE_NUDGE=0` | No save nudge |
+| `CSM_BOARD_NUDGE=0` | No board nudge |
 | `CSM_BRIEF_BYTES` | Briefing size, 1,000 to 7,000 bytes |
 
 Set them in the environment the agent inherits, then restart it. `csm export`

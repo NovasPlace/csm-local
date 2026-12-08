@@ -10,9 +10,11 @@
 //!
 //! Saved memories come up the same way, so a session need not search for
 //! them: the ones that share a request's rarer words when the user types it,
-//! and the ones that name a file when an agent is about to change it. And a
+//! and the ones that name a file when an agent is about to change it. So do
+//! the standing decisions on a board longer than a briefing names. And a
 //! session that has worked a while and saved nothing is sent back once to
-//! save what the next one needs.
+//! save what the next one needs; one in a project whose board has outgrown
+//! the briefing, once a week, to offer the user to tidy it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -20,7 +22,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::brief::is_typed_prompt;
-use crate::decisions::short_session;
+use crate::decisions::{self, short_session, Decision};
 use crate::journal::{Event, EventQuery, SUGGESTION_PREAMBLE};
 use crate::store::{Filter, Memory, Store, MAX_CARD_BYTES};
 use crate::text::{one_line, truncate};
@@ -58,6 +60,8 @@ const BM25_B: f64 = 0.75;
 /// few enough that most sessions that never save are asked once.
 const NUDGE_AFTER_REQUESTS: usize = 4;
 const SAVE_NUDGE: &str = "nudge:save";
+const BOARD_NUDGE: &str = "nudge:board";
+const BOARD_NUDGE_EVERY_MS: i64 = 7 * DAY_MS;
 
 /// The user saying a reported result is not so.
 static PUSHBACK: LazyLock<Regex> = LazyLock::new(|| {
@@ -476,6 +480,47 @@ pub fn save_nudge(
     Ok(Some(reason))
 }
 
+/// Run at the end of a main-agent turn nothing else sent back. When the
+/// project's board has outgrown the briefing (more than
+/// [`decisions::CROWDED`] standing decisions and none pinned, or more pinned
+/// than a briefing names), returns the reason to send the agent back once to
+/// offer the user, in a line, to tidy it. Once a session, and once a week in
+/// a project.
+pub fn board_nudge(store: &Store, host: &str, session_id: &str, project: &str, now: i64) -> Result<Option<String>> {
+    let board = store.decisions(project)?;
+    let pinned = board.iter().filter(|d| d.pinned).count();
+    let shown = decisions::MAX_SHOWN;
+    let reason = if pinned > shown {
+        format!(
+            "CSM board nudge: {pinned} of this project's {} standing decisions are pinned, and a briefing names \
+             {shown}. Offer the user, in one line, to merge pinned rules that say one thing into one (csm_decide \
+             with withdraw and the merged decision) and to unpin the ones every session need not see (csm_decide \
+             with the decision and pinned false); csm_decisions lists the board.",
+            board.len()
+        )
+    } else if pinned == 0 && board.len() > decisions::CROWDED {
+        format!(
+            "CSM board nudge: this project's decision board holds {} standing decisions, none pinned, and a \
+             briefing names the newest {shown}. Offer the user, in one line, to tidy it: pin the standing rules \
+             (csm_decide with the decision and pinned true), merge decisions that say one thing into one \
+             (csm_decide with withdraw and the merged decision), and withdraw the answers about work that is done; \
+             csm_decisions lists the board.",
+            board.len()
+        )
+    } else {
+        return Ok(None);
+    };
+    let reason = format!(
+        "{reason} Change the board only as the user says. If nothing needs doing, say so in one line. Either way, \
+         do not repeat your reply."
+    );
+    let lately = store.project_injected_at(project, BOARD_NUDGE)?.is_some_and(|at| now - at < BOARD_NUDGE_EVERY_MS);
+    if lately || !store.claim_injection(project, host, session_id, "", BOARD_NUDGE, None, &reason, &[], now)? {
+        return Ok(None);
+    }
+    Ok(Some(reason))
+}
+
 /// Words every report of a result uses; sharing them says nothing about
 /// what the result was about.
 const CLAIM_WORDS: &[&str] = &["pass", "passe", "test", "check", "verifi", "confirm", "resolv", "land", "longer"];
@@ -612,25 +657,52 @@ pub struct Related {
     pub shared: Vec<String>,
 }
 
-/// Saved memories in `project` that look like `prompt`, best first. Words
-/// count the way a search engine counts them (BM25): one few memories have
-/// says more, one the memory keeps coming back to says more, and one that
-/// turns up once in a long memory says little. A match shares at least two
-/// of the request's words and scores [`MIN_MEMORY_SCORE`].
+/// Saved memories in `project` that look like `prompt`, best first, as
+/// [`alike`] matches them. A memory is about the words it repeats or opens
+/// with.
 pub fn memories_like(store: &Store, project: &str, prompt: &str) -> Result<Vec<Related>> {
-    if prompt.starts_with(SUGGESTION_PREAMBLE) {
-        return Ok(Vec::new());
-    }
-    let wanted = terms(&spoken(prompt));
-    if wanted.len() < MIN_REQUEST_TERMS {
+    if !matchable(prompt) {
         return Ok(Vec::new());
     }
     let memories = store.list(Filter { project: Some(project), kind: None, limit: MAX_MEMORY_CANDIDATES })?;
-    let counts: Vec<BTreeMap<String, f64>> = memories
+    let texts: Vec<(String, String)> = memories
         .iter()
         .map(|m| {
+            let tags = m.tags.join(" ");
+            (format!("{} {tags}", m.content), format!("{} {tags}", truncate(&one_line(&m.content), OPENING_BYTES)))
+        })
+        .collect();
+    let mut found: Vec<Related> = alike(prompt, &texts)
+        .into_iter()
+        .map(|(i, score, shared)| Related { memory: memories[i].clone(), score, shared })
+        .collect();
+    found.sort_by(|a, b| b.score.total_cmp(&a.score).then(b.memory.id.cmp(&a.memory.id)));
+    Ok(found)
+}
+
+/// Whether `prompt` says enough to be matched against anything: a request
+/// of a word or two answers the session's own last question.
+fn matchable(prompt: &str) -> bool {
+    !prompt.starts_with(SUGGESTION_PREAMBLE) && terms(&spoken(prompt)).len() >= MIN_REQUEST_TERMS
+}
+
+/// Which of `texts` look like `prompt`: the index of each, its score, and
+/// the request's words it has, weightiest first. Each text comes with the
+/// part of it it is about, where a word said once counts; elsewhere a word
+/// counts only if the text repeats it, since one said once in passing is as
+/// likely chance. Words count the way a search engine counts them (BM25):
+/// one few texts have says more, one a text keeps coming back to says more,
+/// and one that turns up once in a long text says little. A match shares at
+/// least two of the request's words and scores [`MIN_MEMORY_SCORE`].
+fn alike(prompt: &str, texts: &[(String, String)]) -> Vec<(usize, f64, Vec<String>)> {
+    if !matchable(prompt) {
+        return Vec::new();
+    }
+    let wanted = terms(&spoken(prompt));
+    let counts: Vec<BTreeMap<String, f64>> = texts
+        .iter()
+        .map(|(text, _)| {
             let mut counts = BTreeMap::new();
-            let text = format!("{} {}", m.content, m.tags.join(" "));
             for word in text.split(|c: char| !c.is_alphanumeric()).filter_map(term) {
                 *counts.entry(word).or_insert(0.0) += 1.0;
             }
@@ -639,37 +711,33 @@ pub fn memories_like(store: &Store, project: &str, prompt: &str) -> Result<Vec<R
         .collect();
     let sets: Vec<BTreeSet<String>> = counts.iter().map(|c| c.keys().cloned().collect()).collect();
     let weight = rarity(&wanted, &sets);
-    // What a word only one memory has is worth: scores are in units of it, so
-    // a handful of memories and a thousand are held to the same standard.
+    // What a word only one text has is worth: scores are in units of it, so
+    // a handful of texts and a thousand are held to the same standard.
     let rarest = ((sets.len() as f64 + 1.0) / 1.5).ln();
     let lengths: Vec<f64> = counts.iter().map(|c| c.values().sum()).collect();
     let average = (lengths.iter().sum::<f64>() / lengths.len().max(1) as f64).max(1.0);
     let mut found = Vec::new();
-    for ((memory, counts), length) in memories.into_iter().zip(&counts).zip(&lengths) {
+    for (i, ((counts, length), (_, about))) in counts.iter().zip(&lengths).zip(texts).enumerate() {
         let crowding = BM25_K1 * (1.0 - BM25_B + BM25_B * length / average);
-        let opening =
-            terms(&format!("{} {}", truncate(&one_line(&memory.content), OPENING_BYTES), memory.tags.join(" ")));
+        let opening = terms(about);
         let mut shared: Vec<(f64, &str)> = weight
             .iter()
             .filter_map(|(word, weight)| {
-                // A memory is about the words it repeats or opens with; one
-                // it says once in passing is as likely chance.
                 let said = *counts.get(*word).filter(|said| **said >= 2.0 || opening.contains(*word))?;
                 Some((weight * said * (BM25_K1 + 1.0) / (said + crowding) / rarest, *word))
             })
             .collect();
         let score: f64 = shared.iter().map(|s| s.0).sum();
         // One of them has to be a thing of the project's, and not one most
-        // of its memories mention.
+        // of its texts mention.
         let particular =
             shared.iter().any(|(_, word)| weight[word] >= MIN_PARTICULAR * rarest && !EVERYDAY.contains(*word));
         if shared.len() >= MIN_SHARED && score >= MIN_MEMORY_SCORE && particular {
             shared.sort_by(|a, b| b.0.total_cmp(&a.0));
-            found.push(Related { memory, score, shared: shared.into_iter().map(|s| s.1.to_string()).collect() });
+            found.push((i, score, shared.into_iter().map(|s| s.1.to_string()).collect()));
         }
     }
-    found.sort_by(|a, b| b.score.total_cmp(&a.score).then(b.memory.id.cmp(&a.memory.id)));
-    Ok(found)
+    found
 }
 
 /// The memories [`memories_like`] finds for `prompt`, each with the part of
@@ -692,8 +760,57 @@ pub fn related_memories(
         let shown = passage(&text, &marks);
         (related.memory, shown)
     });
-    let shown = unseen(store, host, session_id, "", project, found, now)?;
+    let shown = unseen(store, host, session_id, "", project, found, |m| format!("memory:{}", m.id), now)?;
     Ok(notice("look related to this request", &shown))
+}
+
+/// Standing decisions on `project`'s board that look like `prompt`, as
+/// [`alike`] matches them, best first. A decision is a sentence or two, all
+/// of it about what it decides. One the session was shown in its briefing
+/// or here since it last compacted is not shown again.
+pub fn related_decisions(
+    store: &Store,
+    host: &str,
+    session_id: &str,
+    project: &str,
+    prompt: &str,
+    now: i64,
+) -> Result<Option<String>> {
+    if !matchable(prompt) {
+        return Ok(None);
+    }
+    let board = store.decisions(project)?;
+    let texts: Vec<(String, String)> = board.iter().map(|d| (d.text.clone(), d.text.clone())).collect();
+    let mut found = alike(prompt, &texts);
+    found.sort_by(|a, b| b.1.total_cmp(&a.1).then(board[b.0].id.cmp(&board[a.0].id)));
+    let found = found.into_iter().map(|(i, _, _)| (board[i].clone(), board[i].line(now)));
+    let shown = unseen(store, host, session_id, "", project, found, |d| format!("decision:{}", d.id), now)?;
+    Ok(decisions_notice("look related to this request", &shown))
+}
+
+/// Standing decisions on `project`'s board that name one of `paths`, the
+/// files an agent is about to change, pinned ones first and then the
+/// newest. A subagent is shown them too: it may have been shown only part
+/// of a long board.
+pub fn decisions_naming(
+    store: &Store,
+    host: &str,
+    session_id: &str,
+    agent_id: &str,
+    project: &str,
+    paths: &[String],
+    now: i64,
+) -> Result<Option<String>> {
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let board = store.decisions(project)?;
+    let named = decisions::shown_first(&board)
+        .into_iter()
+        .filter(|d| paths.iter().any(|path| !mentions(&d.text, path).is_empty()))
+        .map(|d| (d.clone(), d.line(now)));
+    let shown = unseen(store, host, session_id, agent_id, project, named, |d| format!("decision:{}", d.id), now)?;
+    Ok(decisions_notice("name a file this edit changes", &shown))
 }
 
 /// Saved memories in `project` that name one of `paths`, the files an agent
@@ -731,7 +848,8 @@ pub fn memories_naming(
     named.sort_by(|(a, _), (b, _)| {
         b.importance.cmp(&a.importance).then(a.content.len().cmp(&b.content.len())).then(b.id.cmp(&a.id))
     });
-    let shown = unseen(store, host, session_id, agent_id, project, named.into_iter(), now)?;
+    let shown =
+        unseen(store, host, session_id, agent_id, project, named.into_iter(), |m| format!("memory:{}", m.id), now)?;
     Ok(notice("name a file this edit changes", &shown))
 }
 
@@ -798,29 +916,33 @@ fn passage(text: &str, marks: &[usize]) -> String {
     format!("{} {}", truncate(text, LEAD_BYTES), truncate(&text[start..], room))
 }
 
-/// Up to [`MAX_MEMORIES`] of `memories`, in the order given, that the
-/// session (or its subagent `agent_id`) has not been given since it last
-/// compacted, in a briefing or here. Compacting can drop them from what the
-/// agent remembers, so they may be shown again after it.
-fn unseen(
+/// Up to [`MAX_MEMORIES`] of `found` (memories or decisions, each with what
+/// to show of it), in the order given, that the session (or its subagent
+/// `agent_id`) has not been given since it last compacted, in a briefing or
+/// here. `source` names each the way a briefing cites it. Compacting can
+/// drop them from what the agent remembers, so they may be shown again
+/// after it.
+#[allow(clippy::too_many_arguments)]
+fn unseen<T>(
     store: &Store,
     host: &str,
     session_id: &str,
     agent_id: &str,
     project: &str,
-    memories: impl Iterator<Item = (Memory, String)>,
+    found: impl Iterator<Item = (T, String)>,
+    source: impl Fn(&T) -> String,
     now: i64,
-) -> Result<Vec<(Memory, String)>> {
+) -> Result<Vec<(T, String)>> {
     let compacted = store
         .events(&EventQuery { session_id: Some(session_id), kinds: &["compact"], limit: 1, ..Default::default() })?
         .first()
         .map_or(0, |e| e.ts);
     let mut shown = Vec::new();
-    for (m, text) in memories {
+    for (m, text) in found {
         if shown.len() == MAX_MEMORIES {
             break;
         }
-        let source = format!("memory:{}", m.id);
+        let source = source(&m);
         if store.was_given(host, session_id, agent_id, &source, compacted)? {
             continue;
         }
@@ -847,6 +969,19 @@ fn notice(why: &str, memories: &[(Memory, String)]) -> Option<String> {
         let saved = m.created_at.get(..10).unwrap_or(&m.created_at);
         lines.push(format!("  #{} [{}] {saved}: {text}", m.id, m.kind));
     }
+    Some(lines.join("\n"))
+}
+
+/// `decisions`, each as its board line, as a notice saying they `why`;
+/// nothing without any.
+fn decisions_notice(why: &str, decisions: &[(Decision, String)]) -> Option<String> {
+    if decisions.is_empty() {
+        return None;
+    }
+    let mut lines = vec![format!(
+        "csm: standing decisions the user made for this project that {why} (csm_decisions lists the board):"
+    )];
+    lines.extend(decisions.iter().map(|(_, line)| format!("  {line}")));
     Some(lines.join("\n"))
 }
 
@@ -1241,6 +1376,94 @@ mod tests {
 
         let other = vec!["C:/work/game/scripts/hangar.gd".to_string()];
         assert!(memories_naming(&store, "claude", "s3", "", P, &other, NOW).unwrap().is_none(), "no memory names it");
+    }
+
+    fn rule(store: &Store, text: &str, pinned: bool) -> i64 {
+        let new = decisions::NewDecision {
+            project: P,
+            text: Some(text),
+            pinned: Some(pinned),
+            recorded_by: "cli",
+            now: NOW - DAY_MS,
+            ..Default::default()
+        };
+        store.record_decision(new).unwrap().entry.id
+    }
+
+    #[test]
+    fn a_request_or_an_edit_brings_up_the_decisions_it_bears_on() {
+        let store = Store::open_in_memory().unwrap();
+        for i in 0..12 {
+            rule(&store, &format!("Hangar door timer {i} stays as the designer set it."), false);
+        }
+        let knees = rule(&store, "Leave the knee curve alone: the running legs are signed off.", false);
+        let melee = rule(&store, "scripts/melee.gd keeps its two-frame settle.", true);
+
+        let ask = "the running legs look stiff, can you loosen the knee curve";
+        let text = related_decisions(&store, "claude", "s1", P, ask, NOW).unwrap().expect("recalled");
+        assert_eq!(
+            text,
+            format!(
+                "csm: standing decisions the user made for this project that look related to this request \
+                 (csm_decisions lists the board):\n  #{knees} Leave the knee curve alone: the running legs are \
+                 signed off. (1d ago, recorded via cli)"
+            )
+        );
+        assert!(related_decisions(&store, "claude", "s1", P, ask, NOW + MIN).unwrap().is_none(), "once");
+        // A session whose briefing named it already has it.
+        let named = [format!("decision:{knees}")];
+        store.claim_injection(P, "claude", "s2", "", "startup", None, "briefing", &named, NOW).unwrap();
+        assert!(related_decisions(&store, "claude", "s2", P, ask, NOW + MIN).unwrap().is_none(), "in the briefing");
+        let common = "keep the hangar door timer";
+        assert!(related_decisions(&store, "claude", "s3", P, common, NOW).unwrap().is_none(), "words most have");
+
+        let path = vec!["C:/work/game/scripts/melee.gd".to_string()];
+        let text = decisions_naming(&store, "claude", "s1", "a1", P, &path, NOW).unwrap().expect("named");
+        let line =
+            format!("  #{melee} scripts/melee.gd keeps its two-frame settle. (pinned, 1d ago, recorded via cli)");
+        assert!(text.starts_with("csm: standing decisions the user made for this project that name a file"), "{text}");
+        assert!(text.ends_with(&line), "{text}");
+        assert!(decisions_naming(&store, "claude", "s1", "a1", P, &path, NOW + MIN).unwrap().is_none(), "once");
+        let other = vec!["C:/work/game/tools/melee.gd".to_string()];
+        assert!(decisions_naming(&store, "claude", "s4", "", P, &other, NOW).unwrap().is_none(), "another melee.gd");
+    }
+
+    #[test]
+    fn a_board_that_outgrew_the_briefing_is_offered_for_tidying_once_a_week() {
+        let store = Store::open_in_memory().unwrap();
+        for i in 0..decisions::CROWDED {
+            rule(&store, &format!("Answer {i}"), false);
+        }
+        assert!(board_nudge(&store, "claude", "s1", P, NOW).unwrap().is_none(), "not crowded yet");
+        rule(&store, "One answer too many", false);
+        let text = board_nudge(&store, "claude", "s1", P, NOW).unwrap().expect("crowded");
+        let crowded = decisions::CROWDED + 1;
+        assert!(
+            text.starts_with(&format!(
+                "CSM board nudge: this project's decision board holds {crowded} standing decisions, none pinned"
+            )),
+            "{text}"
+        );
+        assert!(text.ends_with("Change the board only as the user says. If nothing needs doing, say so in one line. Either way, do not repeat your reply."), "{text}");
+        assert!(board_nudge(&store, "claude", "s1", P, NOW + 8 * DAY_MS).unwrap().is_none(), "once a session");
+        assert!(board_nudge(&store, "codex", "s2", P, NOW + DAY_MS).unwrap().is_none(), "once a week in a project");
+        assert!(board_nudge(&store, "codex", "s2", P, NOW + 8 * DAY_MS).unwrap().is_some(), "a week on");
+
+        // Pinned rules are a tidied board, until there are more than a
+        // briefing names.
+        for i in 0..decisions::MAX_SHOWN {
+            rule(&store, &format!("Answer {i}"), true);
+            assert!(board_nudge(&store, "claude", "s3", P, NOW + 20 * DAY_MS).unwrap().is_none(), "{i}");
+        }
+        rule(&store, &format!("Answer {}", decisions::MAX_SHOWN), true);
+        let text = board_nudge(&store, "claude", "s3", P, NOW + 20 * DAY_MS).unwrap().expect("too many pinned");
+        let pinned = decisions::MAX_SHOWN + 1;
+        assert!(
+            text.starts_with(&format!(
+                "CSM board nudge: {pinned} of this project's {crowded} standing decisions are pinned"
+            )),
+            "{text}"
+        );
     }
 
     #[test]

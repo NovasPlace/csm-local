@@ -311,6 +311,34 @@ impl Store {
         Ok(self.events(&EventQuery { project: Some(project), kinds, limit: 1, ..Default::default() })?.pop())
     }
 
+    /// The newest checkpoint of each session in `project` written at
+    /// `since_ts` or later, newest first, leaving out suggestion sessions.
+    /// Checkpoints no session was stamped on count as one session per host.
+    pub(crate) fn latest_checkpoints(&self, project: &str, since_ts: i64, limit: usize) -> Result<Vec<Event>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {EVENT_COLUMNS} FROM events
+             WHERE id IN (
+                 SELECT MAX(id) FROM events
+                 WHERE project = ?1 AND kind = 'checkpoint' AND ts >= ?2
+                   {EXCLUDE_SUGGESTION_SESSIONS}
+                 GROUP BY host, session_id
+             )
+             ORDER BY id DESC
+             LIMIT ?3"
+        ))?;
+        let rows = stmt.query_map(params![project, since_ts, limit as i64], row_to_event)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// When a session first and last did anything in `project`.
+    pub(crate) fn session_span(&self, project: &str, host: &str, session_id: &str) -> Result<Option<(i64, i64)>> {
+        Ok(self.conn.query_row(
+            "SELECT MIN(ts), MAX(ts) FROM events WHERE project = ?1 AND host = ?2 AND session_id = ?3",
+            params![project, host, session_id],
+            |r| Ok(r.get::<_, Option<i64>>(0)?.zip(r.get::<_, Option<i64>>(1)?)),
+        )?)
+    }
+
     /// The main agent's requests and replies in one session next to event
     /// `id`: up to `limit` before it, newest first, or after it, oldest first.
     pub fn conversation_near(
@@ -507,6 +535,15 @@ impl Store {
         Ok(self.conn.query_row(
             "SELECT MAX(ts) FROM injections WHERE host = ?1 AND session_id = ?2 AND agent_id = ?3 AND trigger = ?4",
             params![host, session_id, agent_id, trigger],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// When any session in `project` was last given `trigger`.
+    pub fn project_injected_at(&self, project: &str, trigger: &str) -> Result<Option<i64>> {
+        Ok(self.conn.query_row(
+            "SELECT MAX(ts) FROM injections WHERE project = ?1 AND trigger = ?2",
+            params![project, trigger],
             |r| r.get(0),
         )?)
     }

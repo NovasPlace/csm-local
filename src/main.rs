@@ -5,6 +5,7 @@ use clap::{Parser, Subcommand};
 use csm_local::brief::{self, BriefRequest};
 use csm_local::capture::absolute;
 use csm_local::claims::{self, peers_json};
+use csm_local::decisions::{self, NewDecision};
 use csm_local::journal::{Checkpoint, EventQuery, EVENT_KINDS};
 use csm_local::mcp::{inbox_json, message_json, wait_for_messages, Server};
 use csm_local::messaging::NewMessage;
@@ -133,13 +134,19 @@ enum Command {
     Decide {
         /// The decision, in a sentence
         decision: Option<String>,
-        /// Withdraw this standing decision; with DECISION, replace it
+        /// Withdraw this standing decision (repeat, or separate ids with commas, for more); with DECISION, replace them
+        #[arg(long, value_delimiter = ',')]
+        withdraw: Vec<i64>,
+        /// Pin it: a standing rule, listed before the rest of the board (a decision already there only changes its pin)
+        #[arg(long, conflicts_with = "unpin")]
+        pin: bool,
+        /// Unpin it
         #[arg(long)]
-        withdraw: Option<i64>,
+        unpin: bool,
         #[arg(long)]
         project: Option<PathBuf>,
     },
-    /// List the project's standing decisions, newest first
+    /// List the project's standing decisions, pinned ones first, then newest first
     Decisions {
         #[arg(long)]
         project: Option<PathBuf>,
@@ -710,9 +717,17 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
         },
-        Command::Decide { decision, withdraw, project } => {
+        Command::Decide { decision, withdraw, pin, unpin, project } => {
             let project = resolve_project(&store, project)?;
-            let decided = store.decide(&project, decision.as_deref(), withdraw, "cli", now_ms())?;
+            let decided = store.record_decision(NewDecision {
+                project: &project,
+                text: decision.as_deref(),
+                withdraw: &withdraw,
+                pinned: (pin || unpin).then_some(pin),
+                recorded_by: "cli",
+                model: None,
+                now: now_ms(),
+            })?;
             println!("{}", decided.summary());
         }
         Command::Decisions { project, json } => {
@@ -724,7 +739,7 @@ fn run(cli: Cli) -> Result<()> {
                 if board.is_empty() {
                     println!("No standing decisions on this project's board.");
                 }
-                board.iter().for_each(|d| println!("{}", d.line(now_ms())));
+                decisions::shown_first(&board).iter().for_each(|d| println!("{}", d.line(now_ms())));
             }
         }
         Command::Status { project } => {
@@ -736,7 +751,7 @@ fn run(cli: Cli) -> Result<()> {
             println!("memories in this project: {}", stats.project_memories.unwrap_or(0));
             println!("memories total: {} across {} project(s)", stats.memories, stats.projects);
             println!("journal events in this project: {}", stats.events);
-            println!("standing decisions in this project: {}", store.decisions(&project)?.len());
+            println!("standing decisions in this project: {}", decisions::counted(&store.decisions(&project)?));
             let (pictures, versions) = store.visual_counts(&project)?;
             println!("saved pictures in this project: {pictures} ({versions} versions)");
             if let Some(dir) = store.visuals_dir() {

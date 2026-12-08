@@ -64,11 +64,13 @@ with the reply each got and what the user said next, once per session. It can
 also show up to three of the project's saved memories that match the request,
 and, before an agent edits a file inside the project, up to three that name
 that file: each memory once per session, and again after the session compacts.
-That text goes to the agent's model provider like a briefing. When a reply
-reports a result after an unrun code change, or one like a result the user
+The project's standing decisions come up the same way when a briefing did not
+name them. That text goes to the agent's model provider like a briefing. When a
+reply reports a result after an unrun code change, or one like a result the user
 pushed back on, CSM sends the agent back once to say what it verified. Set
 `CSM_RECALL=0` or `CSM_CLAIM_CHECK=0` in the agent's environment to turn either
-off; `CSM_RECALL=0` turns off the earlier requests and both kinds of memory.
+off; `CSM_RECALL=0` turns off the earlier requests, both kinds of memory and
+the decisions.
 
 When a session has taken four requests and changed code since it last saved a
 memory, a checkpoint or a decision, CSM sends the agent back once to save what a
@@ -76,6 +78,11 @@ later session could not see in the code, or to say there is nothing; it then
 counts again from there. What the agent saves is its own writing, redacted like
 any other memory. The hooks note that a save happened, not what was saved. Set
 `CSM_SAVE_NUDGE=0` to turn it off.
+
+When a project's decision board holds more than 30 decisions and none is
+pinned, or more than eight are pinned, CSM sends a session back once, at most
+once a week per project, to offer the user to tidy the board. The agent changes
+the board only as the user says. Set `CSM_BOARD_NUDGE=0` to turn it off.
 
 A project can have one project card, a memory of kind `card` of at most 1,000
 bytes that says what the project is and how to build, test and run it. Every

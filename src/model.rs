@@ -97,13 +97,9 @@ impl Store {
                 params![model, memory, project],
             )?;
         }
-        // A checkpoint that sets or closes a goal writes those rows at the
-        // same instant.
         if let Some(checkpoint) = id(&SAVED_CHECKPOINT) {
             stamped += self.conn.execute(
-                "UPDATE events SET model = ?1
-                 WHERE project = ?3 AND kind IN ('checkpoint', 'goal', 'goal_done') AND (model IS NULL OR model = '')
-                   AND ts = (SELECT ts FROM events WHERE id = ?2 AND project = ?3 AND kind = 'checkpoint')",
+                &format!("UPDATE events SET model = ?1 WHERE (model IS NULL OR model = '') AND {CHECKPOINT_ROWS}"),
                 params![model, checkpoint, project],
             )?;
         }
@@ -115,7 +111,60 @@ impl Store {
         }
         Ok(stamped)
     }
+
+    /// Stamps what a csm tool call just wrote in `project` with the session
+    /// that made the call, going by the tool's reply, as [`Store::stamp_saved`]
+    /// does with the model. The MCP server knows the session only of one that
+    /// connected, and the command line knows none; without it, checkpoints of
+    /// sessions working side by side cannot be told apart. A checkpoint, and
+    /// the goal it set or closed, takes the session's host and id; a standing
+    /// decision, and the withdrawals recorded with it, name the session as who
+    /// recorded them. A record that already names its session keeps it.
+    /// Returns how many records were stamped.
+    pub fn stamp_session(&self, project: &str, reply: &Value, host: &str, session_id: &str) -> Result<usize> {
+        let reply = texts(reply);
+        let id = |made: &Regex| made.captures(&reply).and_then(|c| c[1].parse::<i64>().ok());
+        let mut stamped = 0;
+        if let Some(checkpoint) = id(&SAVED_CHECKPOINT) {
+            stamped += self.conn.execute(
+                &format!("UPDATE events SET host = ?1, session_id = ?4 WHERE session_id IS NULL AND {CHECKPOINT_ROWS}"),
+                params![host, checkpoint, project, session_id],
+            )?;
+        }
+        let peer = format!("{host}:{session_id}");
+        let unnamed = "recorded_by IN ('mcp', 'cli')";
+        if let Some(decision) = id(&SAVED_DECISION) {
+            stamped += self.conn.execute(
+                &format!("UPDATE csm_decisions SET recorded_by = ?1 WHERE id = ?2 AND project = ?3 AND {unnamed}"),
+                params![peer, decision, project],
+            )?;
+        }
+        // A decision withdrawn on its own, or beside the one a replacement
+        // names, is withdrawn by an entry of its own.
+        if let Some(withdrew) = WITHDREW_DECISIONS.captures(&reply) {
+            for old in DECISION_ID.captures_iter(&withdrew[1]).filter_map(|c| c[1].parse::<i64>().ok()) {
+                stamped += self.conn.execute(
+                    &format!(
+                        "UPDATE csm_decisions SET recorded_by = ?1
+                         WHERE withdraws = ?2 AND project = ?3 AND text = '' AND {unnamed}"
+                    ),
+                    params![peer, old, project],
+                )?;
+            }
+        }
+        Ok(stamped)
+    }
 }
+
+/// The rows one checkpoint call wrote, `?2` being the checkpoint's id and
+/// `?3` its project: one transaction writes the goal it closed, the goal it
+/// set and the checkpoint, in that order and at one instant. Another call
+/// can write at the same instant, but not inside that run of ids.
+const CHECKPOINT_ROWS: &str = "project = ?3
+    AND ts = (SELECT ts FROM events WHERE id = ?2 AND project = ?3 AND kind = 'checkpoint')
+    AND ((id = ?2 AND kind = 'checkpoint')
+         OR (id = ?2 - 1 AND kind IN ('goal', 'goal_done'))
+         OR (id = ?2 - 2 AND kind = 'goal_done' AND (SELECT kind FROM events WHERE id = ?2 - 1) = 'goal'))";
 
 /// What csm's tools and command line say when they have written a record.
 /// "Already saved as #4" and "Already on the board as #4" wrote nothing.
@@ -123,6 +172,16 @@ static SAVED_MEMORY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bSaved #(\
 static SAVED_VISUAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\bSaved #(\d+) \(visual ""#).unwrap());
 static SAVED_CHECKPOINT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bCheckpoint #(\d+) recorded").unwrap());
 static SAVED_DECISION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bRecorded standing decision #(\d+)").unwrap());
+/// The decisions a reply says were withdrawn, alone or by a replacement:
+/// "Withdrew standing decision #4." or "Recorded standing decision #7,
+/// replacing #4, #5 and #6."
+static WITHDREW_DECISIONS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\b(?:Withdrew standing decisions?|Recorded standing decision #\d+, replacing) (#\d+(?:(?:, | and )#\d+)*)",
+    )
+    .unwrap()
+});
+static DECISION_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"#(\d+)").unwrap());
 
 /// Every piece of text in a tool's reply, whatever shape the host passes it
 /// in: the text itself, content blocks, or a shell's output fields.
@@ -376,5 +435,68 @@ mod tests {
         let reply = json!({ "content": [{ "type": "text", "text": decided.summary() }] });
         assert_eq!(store.stamp_saved(P, &reply, "claude-opus-5-5").unwrap(), 1);
         assert_eq!(stamped("SELECT COUNT(*) FROM csm_decisions WHERE model = 'claude-opus-5-5'"), 1);
+    }
+
+    #[test]
+    fn what_a_tool_call_wrote_is_stamped_with_the_callers_session() {
+        use crate::journal::Checkpoint;
+        const P: &str = "C:/work/app";
+        let store = Store::open_in_memory().unwrap();
+        let count = |sql: &str| -> i64 { store.conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+
+        // A checkpoint, the goal it closed and the goal it set.
+        let first = Checkpoint {
+            project: P.into(),
+            host: "mcp".into(),
+            summary: "Parser".into(),
+            goal: Some("Ship v1".into()),
+            ..Default::default()
+        };
+        store.checkpoint(first).unwrap();
+        let next = Checkpoint {
+            project: P.into(),
+            host: "mcp".into(),
+            summary: "Shipped".into(),
+            goal_done: true,
+            goal: Some("Ship v2".into()),
+            ..Default::default()
+        };
+        let made = store.checkpoint(next).unwrap();
+        let reply =
+            json!([{ "type": "text", "text": format!("Checkpoint #{} recorded. Goal set.", made.checkpoint_id) }]);
+        assert_eq!(store.stamp_session("C:/work/other", &reply, "claude", "s1").unwrap(), 0, "another project");
+        assert_eq!(store.stamp_session(P, &reply, "claude", "s1").unwrap(), 3);
+        assert_eq!(count("SELECT COUNT(*) FROM events WHERE host = 'claude' AND session_id = 's1'"), 3);
+        assert_eq!(count("SELECT COUNT(*) FROM events WHERE session_id IS NULL"), 2, "the first checkpoint is not");
+        assert_eq!(store.stamp_session(P, &reply, "codex", "s2").unwrap(), 0, "the session it has stays");
+
+        // A decision that replaced another, then a withdrawal.
+        let ac = store.decide(P, Some("Keep the AC on"), None, "mcp", 10).unwrap().entry.id;
+        let fan = store.decide(P, Some("Fan only"), None, "codex:s9", 11).unwrap().entry.id;
+        let replaced = store.decide(P, Some("AC off at night"), Some(ac), "cli", 12).unwrap();
+        let reply = json!({ "stdout": replaced.summary(), "stderr": "" });
+        assert_eq!(store.stamp_session(P, &reply, "claude", "s1").unwrap(), 1);
+        let withdrew = store.decide(P, None, Some(fan), "mcp", 13).unwrap();
+        assert!(withdrew.summary().starts_with("Withdrew standing decision"), "{}", withdrew.summary());
+        assert_eq!(store.stamp_session(P, &json!(withdrew.summary()), "claude", "s1").unwrap(), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM csm_decisions WHERE recorded_by = 'claude:s1'"), 2);
+        assert_eq!(count("SELECT COUNT(*) FROM csm_decisions WHERE recorded_by = 'mcp'"), 1, "the first one");
+        assert_eq!(count("SELECT COUNT(*) FROM csm_decisions WHERE recorded_by = 'codex:s9'"), 1, "named already");
+
+        // Two merged into one: the new decision withdraws the first, an
+        // entry beside it the second.
+        let lights = store.decide(P, Some("Lights off"), None, "mcp", 14).unwrap().entry.id;
+        let lamps = store.decide(P, Some("Lamps off"), None, "mcp", 15).unwrap().entry.id;
+        let merge = crate::decisions::NewDecision {
+            project: P,
+            text: Some("Every light off"),
+            withdraw: &[lights, lamps],
+            recorded_by: "mcp",
+            now: 16,
+            ..Default::default()
+        };
+        let merged = store.record_decision(merge).unwrap();
+        assert_eq!(store.stamp_session(P, &json!(merged.summary()), "claude", "s1").unwrap(), 2);
+        assert_eq!(count("SELECT COUNT(*) FROM csm_decisions WHERE recorded_by = 'claude:s1'"), 4);
     }
 }

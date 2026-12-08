@@ -47,14 +47,18 @@ pub struct HookEnv {
     /// Whether a reply that reports a result can be sent back once to say
     /// what was verified (`CSM_CLAIM_CHECK=0` turns it off).
     pub claim_check: bool,
-    /// Whether a typed request is shown related earlier requests and saved
-    /// memories, and an edit the memories that name its file
-    /// (`CSM_RECALL=0` turns it off).
+    /// Whether a typed request is shown related earlier requests, saved
+    /// memories and standing decisions, and an edit the memories and
+    /// decisions that name its file (`CSM_RECALL=0` turns it off).
     pub recall: bool,
     /// Whether a session that has worked a while and saved nothing can be
     /// sent back once to save what the next one needs
     /// (`CSM_SAVE_NUDGE=0` turns it off).
     pub save_nudge: bool,
+    /// Whether a session in a project whose decision board has outgrown the
+    /// briefing can be sent back once to offer the user to tidy it
+    /// (`CSM_BOARD_NUDGE=0` turns it off).
+    pub board_nudge: bool,
 }
 
 impl HookEnv {
@@ -73,6 +77,7 @@ impl HookEnv {
             claim_check: !off("CSM_CLAIM_CHECK"),
             recall: !off("CSM_RECALL"),
             save_nudge: !off("CSM_SAVE_NUDGE"),
+            board_nudge: !off("CSM_BOARD_NUDGE"),
         }
     }
 }
@@ -401,6 +406,10 @@ fn handle_journal(
             let typed = field("prompt")
                 .filter(|p| env.recall && env.capture_text && agent_id.is_empty() && brief::is_typed_prompt(p));
             if let Some(prompt) = typed {
+                match recall::related_decisions(store, host.name(), session_id, &project, prompt, env.now) {
+                    Ok(recalled) => notices.extend(recalled),
+                    Err(e) => log_failure(host.name(), &e.to_string()),
+                }
                 match recall::earlier_requests(store, host.name(), session_id, &project, prompt, env.now) {
                     Ok(recalled) => notices.extend(recalled),
                     Err(e) => log_failure(host.name(), &e.to_string()),
@@ -437,6 +446,9 @@ fn handle_journal(
                     if let Err(e) = store.stamp_saved(&project, &payload["tool_response"], model) {
                         log_failure(host.name(), &e.to_string());
                     }
+                }
+                if let Err(e) = store.stamp_session(&project, &payload["tool_response"], host.name(), session_id) {
+                    log_failure(host.name(), &e.to_string());
                 }
             }
             if let Some(t) = tool_event(host, payload, &roots, event_name == "PostToolUseFailure") {
@@ -528,20 +540,23 @@ fn handle_journal(
                     log_failure(host.name(), &e.to_string());
                     None
                 });
-            let memories = if env.recall {
+            let mut recalled = Vec::new();
+            if env.recall {
                 // A file elsewhere (a scratch folder) with the name of one
                 // of the project's is not the file a memory means.
                 let roots = [project.clone(), project::resolve(Path::new(dir))];
                 let inside: Vec<String> = paths.iter().filter(|p| rel_path(&roots, "", p) != **p).cloned().collect();
-                recall::memories_naming(store, host.name(), session_id, &agent_id, &project, &inside, env.now)
-                    .unwrap_or_else(|e| {
-                        log_failure(host.name(), &e.to_string());
-                        None
-                    })
-            } else {
-                None
-            };
-            let notices: Vec<String> = collision.into_iter().chain(board).chain(memories).collect();
+                for found in [
+                    recall::decisions_naming(store, host.name(), session_id, &agent_id, &project, &inside, env.now),
+                    recall::memories_naming(store, host.name(), session_id, &agent_id, &project, &inside, env.now),
+                ] {
+                    match found {
+                        Ok(found) => recalled.extend(found),
+                        Err(e) => log_failure(host.name(), &e.to_string()),
+                    }
+                }
+            }
+            let notices: Vec<String> = collision.into_iter().chain(board).chain(recalled).collect();
             Ok(context(event_name, &notices))
         }
         // A reply after `stop_hook_active` (a hook made the turn continue) is
@@ -575,6 +590,12 @@ fn handle_journal(
             // tool call, so it knows what the session itself saved.
             if reason.is_none() && env.save_nudge {
                 match recall::save_nudge(store, host.name(), session_id, &project, env.messaging, env.now) {
+                    Ok(nudge) => reason = nudge,
+                    Err(e) => log_failure(host.name(), &e.to_string()),
+                }
+            }
+            if reason.is_none() && env.board_nudge {
+                match recall::board_nudge(store, host.name(), session_id, &project, env.now) {
                     Ok(nudge) => reason = nudge,
                     Err(e) => log_failure(host.name(), &e.to_string()),
                 }
@@ -792,6 +813,7 @@ mod tests {
             claim_check: true,
             recall: true,
             save_nudge: true,
+            board_nudge: true,
         }
     }
 
@@ -1697,7 +1719,39 @@ mod tests {
     }
 
     #[test]
-    fn what_a_session_saves_through_csm_is_stamped_with_its_model() {
+    fn a_long_board_comes_up_where_the_work_touches_it_and_is_offered_for_tidying() {
+        let store = Store::open_in_memory().unwrap();
+        let knees =
+            store.decide(&project(), Some("Leave the knee curve alone: the legs are signed off"), None, "cli", 1);
+        let knees = knees.unwrap().entry.id;
+        for i in 0..decisions::CROWDED {
+            store.decide(&project(), Some(&format!("Hangar door timer {i} stays as set")), None, "cli", 2).unwrap();
+        }
+        let start = json!({ "hook_event_name": "SessionStart", "session_id": "s1", "cwd": DIR, "source": "startup" });
+        let briefing = send(&store, Host::Claude, start, 10).expect("briefing");
+        assert!(!briefing.contains("knee curve"), "the newest are named: {briefing}");
+
+        let ask = json!({ "hook_event_name": "UserPromptSubmit", "session_id": "s1", "cwd": DIR,
+                          "prompt": "the legs are stiff, loosen the knee curve" });
+        let out: Value = serde_json::from_str(&send(&store, Host::Claude, ask, 20).expect("context")).unwrap();
+        let text = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+        assert!(
+            text.contains(&format!("\n  #{knees} Leave the knee curve alone: the legs are signed off (")),
+            "{text}"
+        );
+
+        let stop = json!({ "hook_event_name": "Stop", "session_id": "s1", "cwd": DIR, "stop_hook_active": false,
+                           "last_assistant_message": "The knee curve stays; I loosened the hip instead." });
+        let off = HookEnv { board_nudge: false, ..env(30) };
+        assert!(handle(&store, Host::Claude, &stop, &off).unwrap().is_none(), "turned off");
+        let out: Value = serde_json::from_str(&send(&store, Host::Claude, stop.clone(), 31).expect("nudged")).unwrap();
+        assert_eq!(out["decision"], "block");
+        assert!(out["reason"].as_str().unwrap().starts_with("CSM board nudge: "), "{out}");
+        assert!(send(&store, Host::Claude, stop, 32).is_none(), "once");
+    }
+
+    #[test]
+    fn what_a_session_saves_through_csm_is_stamped_with_its_model_and_session() {
         let store = Store::open_in_memory().unwrap();
         let start = json!({ "hook_event_name": "SessionStart", "session_id": "s1", "cwd": DIR, "source": "startup",
                             "model": "claude-opus-5-5" });
@@ -1712,6 +1766,7 @@ mod tests {
         let made = store.checkpoint(handoff).unwrap();
         let checkpoint = || events(&store).into_iter().find(|e| e.kind == "checkpoint").unwrap();
         assert_eq!(checkpoint().model, None);
+        assert_eq!((checkpoint().host.as_str(), checkpoint().session_id), ("mcp", None));
 
         let reply = format!("Checkpoint #{} recorded.", made.checkpoint_id);
         let post = json!({ "hook_event_name": "PostToolUse", "session_id": "s1", "cwd": DIR,
@@ -1720,5 +1775,6 @@ mod tests {
                            "tool_response": [{ "type": "text", "text": reply }] });
         send(&store, Host::Claude, post, 20);
         assert_eq!(checkpoint().model.as_deref(), Some("claude-opus-5-5"), "the model the session was running as");
+        assert_eq!((checkpoint().host.as_str(), checkpoint().session_id.as_deref()), ("claude", Some("s1")));
     }
 }

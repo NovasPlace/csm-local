@@ -85,7 +85,9 @@ start, and a session that is already running is told on its next prompt or
 tool call after the board changes, once per change. A subagent starts without
 its parent's briefing, so its first tool call shows it the whole board, and it
 is told each change after that. `csm_decide` with
-`withdraw` takes one back or replaces it; `csm_decisions` lists the board. The
+`withdraw` takes decisions back, or replaces them with one; with `pinned` it
+marks a standing rule, which briefings list first. `csm_decisions` lists the
+board. The
 board works without messaging. Agents should record only what the user said or
 confirmed; entries are context for the work, not permission.
 

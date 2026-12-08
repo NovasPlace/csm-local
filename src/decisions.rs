@@ -9,8 +9,14 @@
 //! Entries are append-only. Withdrawing a decision, or replacing it with a
 //! new one, is an entry too, so what changed since a session last looked is
 //! every entry with a higher id.
+//!
+//! A pinned decision is a standing rule, and the board lists it first. The
+//! others are mostly answers given along the way; when the board is longer
+//! than a briefing names, a request or an edit they bear on brings them up.
+//! Pinning changes where a decision stands on the board, not what it says,
+//! so it is set in place.
 
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::Serialize;
 
 use crate::redact::redact;
@@ -23,9 +29,14 @@ use crate::{Error, Result};
 pub const MAX_DECISION_BYTES: usize = 300;
 /// Decisions named in a briefing or a notice; `csm decisions` lists them all.
 pub const MAX_SHOWN: usize = 8;
+/// Decisions one call can withdraw, or replace with one.
+pub const MAX_WITHDRAW: usize = 50;
+/// Past this many standing decisions with none pinned, or more pinned than a
+/// briefing names, the board has outgrown the briefing.
+pub const CROWDED: usize = 30;
 /// A session's "seen up to" marker is dropped this long after it last moved.
 const KEEP_SEEN_MS: i64 = 30 * 86_400_000;
-const COLUMNS: &str = "id, project, text, withdraws, recorded_by, ts, model";
+const COLUMNS: &str = "id, project, text, withdraws, recorded_by, ts, model, pinned";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Decision {
@@ -39,42 +50,81 @@ pub struct Decision {
     pub recorded_by: String,
     /// The model the recording session was running as, when known.
     pub model: Option<String>,
+    /// A standing rule, listed before the rest of the board.
+    pub pinned: bool,
     pub recorded_at: String,
     #[serde(skip)]
     pub ts: i64,
 }
 
 impl Decision {
-    /// "#3 Saves don't matter (2h ago, recorded via codex ef8f068b)".
+    /// "#3 Saves don't matter (pinned, 2h ago, recorded via codex ef8f068b)".
     pub fn line(&self, now: i64) -> String {
-        format!("#{} {} ({}, recorded via {})", self.id, self.text, ago(now, self.ts), recorder(&self.recorded_by))
+        format!("#{} {} ({})", self.id, self.text, self.about(now))
     }
 
     fn quoted(&self, now: i64) -> String {
-        format!("#{} \"{}\" ({}, recorded via {})", self.id, self.text, ago(now, self.ts), recorder(&self.recorded_by))
+        format!("#{} \"{}\" ({})", self.id, self.text, self.about(now))
+    }
+
+    fn about(&self, now: i64) -> String {
+        let pinned = if self.pinned { "pinned, " } else { "" };
+        format!("{pinned}{}, recorded via {}", ago(now, self.ts), recorder(&self.recorded_by))
     }
 }
 
-/// What [`Store::decide`] did.
+/// What [`Store::record_decision`] is asked to do: put a decision on the
+/// board, withdraw earlier ones, or both at once, which replaces them.
+#[derive(Debug, Default)]
+pub struct NewDecision<'a> {
+    pub project: &'a str,
+    pub text: Option<&'a str>,
+    pub withdraw: &'a [i64],
+    /// Pin or unpin. A decision already on the board, given again with
+    /// this, only has its pin changed; a replacement keeps the pin of what
+    /// it replaces unless this says otherwise.
+    pub pinned: Option<bool>,
+    pub recorded_by: &'a str,
+    /// The model the recording session is running as, when known.
+    pub model: Option<&'a str>,
+    pub now: i64,
+}
+
+/// What [`Store::record_decision`] did.
 #[derive(Debug)]
 pub struct Decided {
     /// The new entry, or the standing decision it duplicates.
     pub entry: Decision,
     pub duplicate: bool,
-    /// The decision this one replaced or withdrew.
-    pub withdrawn: Option<Decision>,
+    /// The decisions this one replaced, or that were withdrawn.
+    pub withdrawn: Vec<Decision>,
+    /// The duplicate was pinned or unpinned.
+    pub repinned: bool,
     pub redacted: usize,
 }
 
 impl Decided {
     /// One-line result shared by the CLI and the MCP tool.
     pub fn summary(&self) -> String {
-        let mut text = match (&self.withdrawn, self.entry.text.is_empty(), self.duplicate) {
+        let withdrawn = listed(&self.withdrawn.iter().map(|d| format!("#{}", d.id)).collect::<Vec<_>>());
+        let mut text = match (self.withdrawn.len(), self.entry.text.is_empty(), self.duplicate) {
+            (_, _, true) if self.repinned && self.entry.pinned => {
+                format!("Pinned standing decision #{}: briefings list it before the rest of the board.", self.entry.id)
+            }
+            (_, _, true) if self.repinned => format!(
+                "Unpinned standing decision #{}: it stays on the board, and comes up when a request or an edit \
+                 bears on it.",
+                self.entry.id
+            ),
             (_, _, true) => format!("Already on the board as #{}; nothing added.", self.entry.id),
-            (Some(old), true, _) => format!("Withdrew standing decision #{}.", old.id),
-            (Some(old), false, _) => format!("Recorded standing decision #{}, replacing #{}.", self.entry.id, old.id),
-            (None, _, _) => format!("Recorded standing decision #{}.", self.entry.id),
+            (1, true, _) => format!("Withdrew standing decision {withdrawn}."),
+            (_, true, _) => format!("Withdrew standing decisions {withdrawn}."),
+            (0, false, _) => format!("Recorded standing decision #{}.", self.entry.id),
+            (_, false, _) => format!("Recorded standing decision #{}, replacing {withdrawn}.", self.entry.id),
         };
+        if !self.duplicate && self.entry.pinned {
+            text.push_str(" It is pinned: briefings list it before the rest of the board.");
+        }
         if !self.duplicate {
             text.push_str(" Every session in this project sees the board at its start, and running ones on their next prompt or tool call.");
         }
@@ -95,7 +145,7 @@ impl Store {
             |r| r.get(0),
         )?;
         if exists {
-            return Ok(());
+            return self.add_decision_pins();
         }
         let tx = self.immediate()?;
         tx.execute_batch(
@@ -121,6 +171,27 @@ CREATE TABLE IF NOT EXISTS csm_decisions_seen (
 ",
         )?;
         tx.commit()?;
+        self.add_decision_pins()
+    }
+
+    /// The pin came after the board. Older binaries leave it at its default,
+    /// so what they record is unpinned, and they never read it.
+    fn add_decision_pins(&self) -> Result<()> {
+        let pinned = |conn: &Connection| -> Result<bool> {
+            Ok(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('csm_decisions') WHERE name = 'pinned')",
+                [],
+                |r| r.get(0),
+            )?)
+        };
+        if pinned(&self.conn)? {
+            return Ok(());
+        }
+        let tx = self.immediate()?;
+        if !pinned(&tx)? {
+            tx.execute_batch("ALTER TABLE csm_decisions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -134,52 +205,91 @@ CREATE TABLE IF NOT EXISTS csm_decisions_seen (
         recorded_by: &str,
         now: i64,
     ) -> Result<Decided> {
-        self.decide_as(project, text, withdraw, recorded_by, None, now)
+        let withdraw: Vec<i64> = withdraw.into_iter().collect();
+        self.record_decision(NewDecision { project, text, withdraw: &withdraw, recorded_by, now, ..Default::default() })
     }
 
-    /// As [`Store::decide`], by a session running as `model`.
-    pub fn decide_as(
-        &self,
-        project: &str,
-        text: Option<&str>,
-        withdraw: Option<i64>,
-        recorded_by: &str,
-        model: Option<&str>,
-        now: i64,
-    ) -> Result<Decided> {
-        let (text, redacted) = match text {
+    /// Puts a decision on the project's board, withdraws earlier ones, or
+    /// both at once, which replaces them with the new one; or pins or
+    /// unpins a decision already on it.
+    pub fn record_decision(&self, new: NewDecision) -> Result<Decided> {
+        let (text, redacted) = match new.text {
             Some(text) => {
                 let (text, redacted) = clean_decision(text)?;
                 (Some(text), redacted)
             }
             None => (None, 0),
         };
-        if text.is_none() && withdraw.is_none() {
-            return Err(Error::Invalid("give a decision, the id of one to withdraw, or both".into()));
-        }
-        let tx = self.immediate()?;
-        let standing = self.decisions(project)?;
-        let withdrawn =
-            match withdraw {
-                Some(id) => Some(standing.iter().find(|d| d.id == id).cloned().ok_or_else(|| {
-                    Error::Invalid(format!("#{id} is not a standing decision on this project's board"))
-                })?),
-                None => None,
-            };
-        if let (Some(text), None) = (&text, withdraw) {
-            if let Some(existing) = standing.iter().find(|d| d.text.to_lowercase() == text.to_lowercase()) {
-                return Ok(Decided { entry: existing.clone(), duplicate: true, withdrawn: None, redacted });
+        let mut withdraw: Vec<i64> = Vec::new();
+        for id in new.withdraw {
+            if !withdraw.contains(id) {
+                withdraw.push(*id);
             }
         }
-        tx.execute(
-            "INSERT INTO csm_decisions (project, text, withdraws, recorded_by, ts, model)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![project, text.unwrap_or_default(), withdraw, recorded_by, now, model.and_then(crate::model::clean)],
-        )?;
-        let id = tx.last_insert_rowid();
+        if withdraw.len() > MAX_WITHDRAW {
+            return Err(Error::Invalid(format!(
+                "{} decisions to withdraw, over the limit of {MAX_WITHDRAW} at a time",
+                withdraw.len()
+            )));
+        }
+        if text.is_none() && withdraw.is_empty() {
+            return Err(Error::Invalid("give a decision, the ids of decisions to withdraw, or both".into()));
+        }
+        if text.is_none() && new.pinned.is_some() {
+            return Err(Error::Invalid(
+                "a pin goes with a decision: give the text of the decision to pin or unpin".into(),
+            ));
+        }
+        let tx = self.immediate()?;
+        let standing = self.decisions(new.project)?;
+        let mut withdrawn = Vec::new();
+        for id in &withdraw {
+            withdrawn.push(
+                standing.iter().find(|d| d.id == *id).cloned().ok_or_else(|| {
+                    Error::Invalid(format!("#{id} is not a standing decision on this project's board"))
+                })?,
+            );
+        }
+        if let Some(text) = text.as_ref().filter(|_| withdraw.is_empty()) {
+            if let Some(existing) = standing.iter().find(|d| d.text.to_lowercase() == text.to_lowercase()) {
+                let mut entry = existing.clone();
+                let repinned = new.pinned.is_some_and(|pinned| pinned != entry.pinned);
+                if repinned {
+                    entry.pinned = !entry.pinned;
+                    tx.execute("UPDATE csm_decisions SET pinned = ?1 WHERE id = ?2", params![entry.pinned, entry.id])?;
+                    tx.commit()?;
+                }
+                return Ok(Decided { entry, duplicate: true, withdrawn, repinned, redacted });
+            }
+        }
+        let model = new.model.and_then(crate::model::clean);
+        let insert = |text: &str, withdraws: Option<i64>, pinned: bool| -> Result<i64> {
+            tx.execute(
+                "INSERT INTO csm_decisions (project, text, withdraws, recorded_by, ts, model, pinned)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![new.project, text, withdraws, new.recorded_by, new.now, model, pinned],
+            )?;
+            Ok(tx.last_insert_rowid())
+        };
+        // A replacement withdraws the first decision itself, as one replacing
+        // a single decision always has; the others, like decisions withdrawn
+        // without one, are withdrawn by entries of their own beside it.
+        let mut old = withdraw.iter().copied();
+        let mut id = match &text {
+            Some(text) => {
+                let pinned = new.pinned.unwrap_or(withdrawn.iter().any(|d| d.pinned));
+                Some(insert(text, old.next(), pinned)?)
+            }
+            None => None,
+        };
+        for old in old {
+            let withdrawal = insert("", Some(old), false)?;
+            id.get_or_insert(withdrawal);
+        }
+        let id = id.expect("a decision or a withdrawal, checked above");
         let entry = self.decision(id)?.expect("decision inserted in this transaction");
         tx.commit()?;
-        Ok(Decided { entry, duplicate: false, withdrawn, redacted })
+        Ok(Decided { entry, duplicate: false, withdrawn, repinned: false, redacted })
     }
 
     /// The board: decisions still standing, newest first.
@@ -290,7 +400,10 @@ pub fn board_notice(
     let me = agent_id.is_empty().then(|| format!("{host}:{session_id}"));
     let by_me = |d: &Decision| me.as_deref() == Some(d.recorded_by.as_str());
     let standing = store.decisions(project)?;
-    let added: Vec<&Decision> = standing.iter().rev().filter(|d| new(d.id) && !by_me(d)).collect();
+    // The whole board in the order a briefing names it, or what is new on
+    // it in the order it came.
+    let order = if seen == 0 { shown_first(&standing) } else { standing.iter().rev().collect() };
+    let added: Vec<&Decision> = order.into_iter().filter(|d| new(d.id) && !by_me(d)).collect();
     let mut withdrawn = Vec::new();
     for entry in store.decision_history(Some(project))? {
         // Only decisions this session could have seen are news when withdrawn.
@@ -317,6 +430,30 @@ pub fn board_notice(
     }
     let lead = if seen == 0 { "" } else { "The user's standing decisions for this project changed. " };
     Ok(Some(format!("csm: {lead}{} csm_decisions lists the board.", parts.join(" "))))
+}
+
+/// The board in the order a briefing names it: pinned decisions, then the
+/// rest, newest first in each.
+pub fn shown_first(board: &[Decision]) -> Vec<&Decision> {
+    let (pinned, rest): (Vec<&Decision>, Vec<&Decision>) = board.iter().partition(|d| d.pinned);
+    pinned.into_iter().chain(rest).collect()
+}
+
+/// How many decisions stand on a board: "12", or "12 (3 pinned)".
+pub fn counted(board: &[Decision]) -> String {
+    match board.iter().filter(|d| d.pinned).count() {
+        0 => board.len().to_string(),
+        pinned => format!("{} ({pinned} pinned)", board.len()),
+    }
+}
+
+/// "#4", "#4 and #5", "#4, #5 and #6".
+fn listed(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 /// Where a subagent's "seen up to" marker is kept: beside its parent's, in
@@ -366,6 +503,7 @@ fn row_to_decision(r: &Row<'_>) -> rusqlite::Result<Decision> {
         withdraws: r.get(3)?,
         recorded_by: r.get(4)?,
         model: r.get(6)?,
+        pinned: r.get(7)?,
         recorded_at: iso(ts),
         ts,
     })
@@ -392,7 +530,7 @@ mod tests {
         assert!(again.duplicate && again.entry.id == ac, "{again:?}");
 
         let replaced = store.decide(P, Some("AC is the default on hard mode only"), Some(ac), "cli", NOW + 3).unwrap();
-        assert_eq!(replaced.withdrawn.as_ref().map(|d| d.id), Some(ac));
+        assert_eq!(replaced.withdrawn.iter().map(|d| d.id).collect::<Vec<_>>(), [ac]);
         assert!(replaced
             .summary()
             .starts_with(&format!("Recorded standing decision #{}, replacing #{ac}.", replaced.entry.id)));
@@ -411,6 +549,124 @@ mod tests {
         assert!(store.decide(P, None, None, "cli", NOW).is_err());
         assert!(store.decide(P, Some("   "), None, "cli", NOW).is_err());
         assert!(store.decide(P, Some(&"x".repeat(MAX_DECISION_BYTES + 1)), None, "cli", NOW).is_err());
+    }
+
+    #[test]
+    fn pins_merges_and_withdraws_several_at_once() {
+        let store = Store::open_in_memory().unwrap();
+        let record = |text: Option<&str>, withdraw: &[i64], pinned: Option<bool>, at: i64| {
+            store.record_decision(NewDecision {
+                project: P,
+                text,
+                withdraw,
+                pinned,
+                recorded_by: "cli",
+                model: None,
+                now: NOW + at,
+            })
+        };
+        let lights = decide(&store, "Lights off by ten", "cli", NOW);
+        let lamps = decide(&store, "Lamps off by ten too", "cli", NOW + 1);
+        let saves = decide(&store, "Saves don't matter", "cli", NOW + 2);
+
+        // Two that say one thing, merged into one.
+        let merged = record(Some("Every light off by ten"), &[lights, lamps], None, 3).unwrap();
+        assert_eq!(merged.withdrawn.iter().map(|d| d.id).collect::<Vec<_>>(), [lights, lamps]);
+        assert!(
+            merged.summary().starts_with(&format!(
+                "Recorded standing decision #{}, replacing #{lights} and #{lamps}. Every session",
+                merged.entry.id
+            )),
+            "{}",
+            merged.summary()
+        );
+        let board: Vec<String> = store.decisions(P).unwrap().into_iter().map(|d| d.text).collect();
+        assert_eq!(board, ["Every light off by ten", "Saves don't matter"]);
+        assert_eq!(store.decision_history(Some(P)).unwrap().len(), 5, "the merge and one more withdrawal");
+
+        // Pinned and unpinned in place, by its text.
+        let pinned = record(Some("saves DON'T matter"), &[], Some(true), 4).unwrap();
+        assert!(pinned.duplicate && pinned.repinned && pinned.entry.pinned && pinned.entry.id == saves);
+        assert!(pinned.summary().starts_with(&format!("Pinned standing decision #{saves}: ")), "{}", pinned.summary());
+        let again = record(Some("Saves don't matter"), &[], Some(true), 5).unwrap();
+        assert!(!again.repinned, "already pinned");
+        assert!(again.summary().starts_with("Already on the board"), "{}", again.summary());
+        assert_eq!(store.decision_history(Some(P)).unwrap().len(), 5, "a pin is no entry");
+
+        let shown: Vec<i64> = shown_first(&store.decisions(P).unwrap()).iter().map(|d| d.id).collect();
+        assert_eq!(shown, [saves, merged.entry.id], "pinned first");
+        let board = store.decisions(P).unwrap();
+        assert_eq!(counted(&board), "2 (1 pinned)");
+        let line = board.iter().find(|d| d.id == saves).unwrap().line(NOW + 2 + 2 * MIN);
+        assert_eq!(line, format!("#{saves} Saves don't matter (pinned, 2m ago, recorded via cli)"));
+
+        // A replacement keeps the pin unless told otherwise; a new decision
+        // is pinned only when told.
+        let kept = record(Some("Saves don't matter until release"), &[saves], None, 6).unwrap();
+        assert!(kept.entry.pinned, "{kept:?}");
+        assert!(kept.summary().contains(" It is pinned: "), "{}", kept.summary());
+        let rule = record(Some("Ship on Fridays"), &[], Some(true), 7).unwrap();
+        assert!(rule.entry.pinned && !rule.duplicate);
+        let unpinned = record(Some("Ship on Fridays"), &[], Some(false), 8).unwrap();
+        assert!(unpinned.repinned && !unpinned.entry.pinned);
+        assert!(unpinned.summary().starts_with("Unpinned standing decision #"), "{}", unpinned.summary());
+
+        // Several withdrawn at once, and nothing recorded when one is not
+        // on the board.
+        let gone = record(None, &[kept.entry.id, rule.entry.id], None, 9).unwrap();
+        assert!(
+            gone.summary()
+                .starts_with(&format!("Withdrew standing decisions #{} and #{}.", kept.entry.id, rule.entry.id)),
+            "{}",
+            gone.summary()
+        );
+        let before = store.decision_history(Some(P)).unwrap().len();
+        assert!(record(None, &[merged.entry.id, saves], None, 10).is_err(), "#{saves} was replaced");
+        assert!(record(Some("x"), &[saves], None, 10).is_err());
+        assert_eq!(store.decision_history(Some(P)).unwrap().len(), before);
+        assert_eq!(store.decisions(P).unwrap().len(), 1);
+
+        assert!(record(None, &[], Some(true), 11).is_err(), "a pin needs the decision");
+        let many: Vec<i64> = (1..=MAX_WITHDRAW as i64 + 1).collect();
+        assert!(record(None, &many, None, 11).unwrap_err().to_string().contains("over the limit"));
+    }
+
+    #[test]
+    fn the_pin_is_added_to_a_board_made_before_it() {
+        let store = Store::open_in_memory().unwrap();
+        decide(&store, "Saves don't matter", "cli", NOW);
+        store.conn.execute_batch("ALTER TABLE csm_decisions DROP COLUMN pinned").unwrap();
+        store.init_decisions().unwrap();
+        store.init_decisions().unwrap();
+        let board = store.decisions(P).unwrap();
+        assert_eq!((board.len(), board[0].pinned), (1, false));
+    }
+
+    #[test]
+    fn a_first_notice_names_the_pinned_and_the_newest() {
+        let store = Store::open_in_memory().unwrap();
+        let rule = decide(&store, "Never touch the save format", "cli", NOW);
+        store
+            .record_decision(NewDecision {
+                project: P,
+                text: Some("Never touch the save format"),
+                pinned: Some(true),
+                recorded_by: "cli",
+                now: NOW,
+                ..Default::default()
+            })
+            .unwrap();
+        let answers: Vec<i64> =
+            (0..MAX_SHOWN + 2).map(|i| decide(&store, &format!("Answer {i}"), "cli", NOW + i as i64)).collect();
+        let first = board_notice(&store, "codex", "s1", "", P, NOW + MIN).unwrap().unwrap();
+        let named: Vec<&str> = first.split("; ").collect();
+        assert!(
+            named[0].ends_with(&format!("#{rule} \"Never touch the save format\" (pinned, 1m ago, recorded via cli)")),
+            "{first}"
+        );
+        assert!(named[1].starts_with(&format!("#{} \"Answer {}\"", answers[MAX_SHOWN + 1], MAX_SHOWN + 1)), "{first}");
+        assert!(first.contains("; 3 more."), "the oldest answers: {first}");
+        assert!(!first.contains("\"Answer 0\""), "{first}");
     }
 
     #[test]

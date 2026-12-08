@@ -46,6 +46,12 @@ const MAX_CLAIMS: usize = 6;
 /// How far a long checkpoint summary can be cut when a briefing is short of
 /// room: what every checkpoint got before longer ones were kept.
 const SHORT_CHECKPOINT_BYTES: usize = 500;
+/// Other sessions' checkpoints shown beside the last one: written at most
+/// this long before it, how many, and how much of each.
+const OTHER_CHECKPOINTS_MS: i64 = DAY_MS;
+const MAX_OTHER_CHECKPOINTS: usize = 2;
+const OTHER_CHECKPOINT_BYTES: usize = 400;
+const MAX_OTHER_CHECKPOINT_ITEMS: usize = 3;
 const SHORTENED: &str = " (shortened to fit; csm_brief shows all of it)";
 
 const INTRO: &str = "Notes recorded by csm during earlier sessions in this project. \
@@ -108,6 +114,7 @@ pub fn build(store: &Store, req: &BriefRequest) -> Result<Option<Briefing>> {
     sections.extend(goal(store, req)?);
     sections.extend(board(store, req)?);
     sections.extend(checkpoint(store, req)?);
+    sections.extend(other_checkpoints(store, req)?);
     sections.extend(problem(store, req)?);
     sections.extend(pushed_back(store, req)?);
     let sessions = match own_session(store, req)? {
@@ -181,15 +188,16 @@ fn goal(store: &Store, req: &BriefRequest) -> Result<Option<Section>> {
     }))
 }
 
-/// The decision board. Protected like the goal: a session that misses a
-/// standing decision redoes the work the decision was meant to save.
+/// The decision board, pinned decisions first. Protected like the goal: a
+/// session that misses a standing decision redoes the work the decision was
+/// meant to save.
 fn board(store: &Store, req: &BriefRequest) -> Result<Option<Section>> {
     let board = store.decisions(req.project)?;
     if board.is_empty() {
         return Ok(None);
     }
-    let mut lines: Vec<Line> = board
-        .iter()
+    let mut lines: Vec<Line> = decisions::shown_first(&board)
+        .into_iter()
         .take(decisions::MAX_SHOWN)
         .map(|d| {
             // Room for the whole decision plus its "(2h ago, recorded via ...)".
@@ -245,6 +253,16 @@ fn claims(store: &Store, req: &BriefRequest) -> Result<Option<Section>> {
     }))
 }
 
+/// Who wrote a checkpoint: this session, or another one by its host and
+/// session, or only a host when no session was stamped on it.
+fn writer(req: &BriefRequest, c: &Event) -> String {
+    match c.session_id.as_deref() {
+        Some(session) if req.current_session == Some(session) => "this session".into(),
+        Some(session) => format!("via {} {}", c.host, decisions::short_session(session)),
+        None => format!("via {}", c.host),
+    }
+}
+
 fn checkpoint(store: &Store, req: &BriefRequest) -> Result<Option<Section>> {
     let Some(c) = latest_briefing_event(store, req, &["checkpoint"])? else {
         return Ok(None);
@@ -252,7 +270,7 @@ fn checkpoint(store: &Store, req: &BriefRequest) -> Result<Option<Section>> {
     if req.now - c.ts > CHECKPOINT_MAX_AGE_MS {
         return Ok(None);
     }
-    let head = format!("Last checkpoint ({}, via {}): ", ago(req.now, c.ts), c.host);
+    let head = format!("Last checkpoint ({}, {}): ", ago(req.now, c.ts), writer(req, &c));
     let mut first = Line::new(format!("{head}{}", clean(&c.summary, MAX_CHECKPOINT_BYTES)), source(&c));
     // A long handoff gives way before a standing decision does.
     let floor = head.len() + SHORT_CHECKPOINT_BYTES;
@@ -278,6 +296,68 @@ fn checkpoint(store: &Store, req: &BriefRequest) -> Result<Option<Section>> {
         lines.push(Line::new(line, Some(format!("memory:{}", picture.memory_id))));
     }
     Ok(Some(Section { name: "checkpoint", priority: 0, protected: true, title: None, lines }))
+}
+
+/// The newest checkpoint of each other session that was at work while the
+/// one that wrote the last checkpoint was: sessions working side by side each
+/// leave their own, and the newest alone would hide the rest. A session that
+/// stopped before that one started is left out, since that one's briefing
+/// already had its checkpoint.
+fn other_checkpoints(store: &Store, req: &BriefRequest) -> Result<Option<Section>> {
+    let Some(last) = latest_briefing_event(store, req, &["checkpoint"])? else {
+        return Ok(None);
+    };
+    if req.now - last.ts > CHECKPOINT_MAX_AGE_MS {
+        return Ok(None);
+    }
+    // A checkpoint no session was stamped on stands for its moment alone.
+    let span = |c: &Event| -> Result<(i64, i64)> {
+        let session = c.session_id.as_deref().map(|s| store.session_span(req.project, &c.host, s)).transpose()?;
+        Ok(session.flatten().unwrap_or((c.ts, c.ts)))
+    };
+    let (started, _) = span(&last)?;
+    let mut said = vec![last.summary.clone()];
+    let mut lines = Vec::new();
+    for c in store.latest_checkpoints(req.project, last.ts - OTHER_CHECKPOINTS_MS, 16)? {
+        if said.len() > MAX_OTHER_CHECKPOINTS {
+            break;
+        }
+        if said.contains(&c.summary) || span(&c)?.1 < started {
+            continue;
+        }
+        said.push(c.summary.clone());
+        let own = c.session_id.is_some() && c.session_id.as_deref() == req.current_session;
+        let request = match c.session_id.as_deref().filter(|_| !own) {
+            Some(session) => recall::last_request(store, &c.host, session)?
+                .map(|(words, _)| format!(", last request \"{}\"", clean(&words, 100)))
+                .unwrap_or_default(),
+            None => String::new(),
+        };
+        let line = format!(
+            "  {}, {}{request}: {}",
+            writer(req, &c),
+            ago(req.now, c.ts),
+            clean(&c.summary, OTHER_CHECKPOINT_BYTES)
+        );
+        lines.push(Line::new(line, source(&c)));
+        let detail = c.detail.as_deref().unwrap_or("");
+        let items = [("blocker: ", "Blocker"), ("next: ", "Next")]
+            .into_iter()
+            .flat_map(|(prefix, label)| detail.lines().filter_map(move |l| Some((label, l.strip_prefix(prefix)?))));
+        for (label, item) in items.take(MAX_OTHER_CHECKPOINT_ITEMS) {
+            lines.push(Line::new(format!("    {label}: {}", clean(item, 160)), None));
+        }
+    }
+    if lines.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Section {
+        name: "other_checkpoints",
+        priority: 2,
+        protected: false,
+        title: Some("Checkpoints of other sessions at work at the same time:".into()),
+        lines,
+    }))
 }
 
 /// Results reported in other sessions that the user answered with "not
@@ -1284,6 +1364,62 @@ mod tests {
     }
 
     #[test]
+    fn sessions_working_side_by_side_each_keep_their_checkpoint() {
+        let store = Store::open_in_memory().unwrap();
+        let at = |m: i64| NOW - m * MIN;
+        let log = |m: i64, kind: &str, host: &str, session: &str, summary: &str| {
+            store.record_at(ev(kind, host, session, summary), at(m)).unwrap().unwrap()
+        };
+        let handoff = |m: i64, host: &str, session: Option<&str>, summary: &str, detail: &str| {
+            let mut c = ev("checkpoint", host, "", summary);
+            c.session_id = session.map(str::to_string);
+            c.detail = (!detail.is_empty()).then(|| detail.to_string());
+            store.record_at(c, at(m)).unwrap().unwrap()
+        };
+        // One session handed over to the next before that one started...
+        log(300, "session_start", "claude", "aaaa1111", "startup");
+        log(290, "prompt", "claude", "aaaa1111", "tighten the parser");
+        handoff(200, "claude", Some("aaaa1111"), "Parser tightened", "next: lexer");
+        log(190, "session_end", "claude", "aaaa1111", "other");
+        // ...and others worked side by side, one through an MCP server no
+        // session was stamped on.
+        log(180, "session_start", "claude", "bbbb2222", "startup");
+        log(170, "prompt", "claude", "bbbb2222", "fix the installer");
+        log(150, "session_start", "codex", "dddd4444", "startup");
+        log(140, "prompt", "codex", "dddd4444", "tidy the docs");
+        log(120, "session_start", "codex", "cccc3333", "startup");
+        log(110, "prompt", "codex", "cccc3333", "speed up the build");
+        handoff(70, "codex", Some("dddd4444"), "Docs tidied", "");
+        let detail = "blocker: no signing key\nnext: release notes\nnext: tag it\nnext: publish";
+        let installer = handoff(60, "claude", Some("bbbb2222"), "Installer retries now", detail);
+        log(50, "prompt", "claude", "bbbb2222", "<task-notification>done</task-notification>");
+        let docs = handoff(45, "mcp", None, "Docs updated", "");
+        handoff(30, "codex", Some("cccc3333"), "Build uses sccache", "next: measure it");
+
+        let b = build(&store, &req(Some("new"))).unwrap().unwrap();
+        let expected = "Last checkpoint (30m ago, via codex cccc3333): Build uses sccache\n  Next: measure it\n\n\
+                        Checkpoints of other sessions at work at the same time:\n  via mcp, 45m ago: Docs updated\n  \
+                        via claude bbbb2222, 1h ago, last request \"fix the installer\": Installer retries now\n    \
+                        Blocker: no signing key\n    Next: release notes\n    Next: tag it\n\n";
+        assert!(b.text.contains(expected), "{}", b.text);
+        assert!(!b.text.contains("Parser tightened"), "handed over before the others started: {}", b.text);
+        assert!(!b.text.contains("Docs tidied"), "two at most: {}", b.text);
+        for id in [installer, docs] {
+            assert!(b.sources.contains(&format!("event:{id}")), "{:?}", b.sources);
+        }
+
+        // A session is told which checkpoint is its own.
+        let t = build(&store, &req(Some("bbbb2222"))).unwrap().unwrap().text;
+        assert!(t.contains("\n  this session, 1h ago: Installer retries now\n"), "{t}");
+        let t = build(&store, &req(Some("cccc3333"))).unwrap().unwrap().text;
+        assert!(t.contains("Last checkpoint (30m ago, this session): Build uses sccache\n"), "{t}");
+
+        // The others give way before the checkpoint does.
+        let tight = build(&store, &BriefRequest { budget: MIN_BUDGET, ..req(Some("new")) }).unwrap().unwrap();
+        assert!(tight.text.contains("Last checkpoint (30m ago, via codex cccc3333)"), "{}", tight.text);
+    }
+
+    #[test]
     fn a_resumed_session_is_told_what_it_did_itself() {
         let store = Store::open_in_memory().unwrap();
         seed(&store);
@@ -1404,6 +1540,35 @@ mod tests {
 
         let roomy = build(&store, &BriefRequest { budget: 100_000, ..req(Some("current")) }).unwrap().unwrap();
         assert!(roomy.text.len() <= MAX_BUDGET);
+    }
+
+    #[test]
+    fn the_board_names_its_pinned_rules_first_then_the_newest() {
+        let store = Store::open_in_memory().unwrap();
+        let rule = store.decide(P, Some("Never touch the save format"), None, "cli", NOW - 3 * DAY_MS).unwrap();
+        let pin = decisions::NewDecision {
+            project: P,
+            text: Some("Never touch the save format"),
+            pinned: Some(true),
+            recorded_by: "cli",
+            now: NOW,
+            ..Default::default()
+        };
+        store.record_decision(pin).unwrap();
+        for i in 0..=decisions::MAX_SHOWN {
+            store.decide(P, Some(&format!("Answer {i}")), None, "cli", NOW - MIN).unwrap();
+        }
+        let t = build(&store, &req(None)).unwrap().unwrap().text;
+        let id = rule.entry.id;
+        let board = format!(
+            "Standing decisions the user made for this project:\n  #{id} Never touch the save format (pinned, 3d ago, \
+             recorded via cli)\n  #{} Answer {} (1m ago, recorded via cli)\n",
+            id + decisions::MAX_SHOWN as i64 + 1,
+            decisions::MAX_SHOWN
+        );
+        assert!(t.contains(&board), "{t}");
+        assert!(t.contains("  (+2 more; csm_decisions lists them all)\n"), "{t}");
+        assert!(!t.contains("Answer 0 (") && !t.contains("Answer 1 ("), "the oldest answers give way: {t}");
     }
 
     #[test]
