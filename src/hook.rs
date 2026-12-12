@@ -4,7 +4,9 @@
 //! A hook must never get in the host's way. This one always exits 0, prints
 //! nothing except context payloads, and writes failures to a small log file
 //! instead of stderr. Opt-in messaging can continue a Stop once for new mail,
-//! and the claim check once for a reported result nothing backs up.
+//! and the claim check once for a reported result nothing backs up. A session
+//! the user asked to keep going is continued while its checkpoints list next
+//! steps, a bounded number of times.
 
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
@@ -23,7 +25,7 @@ use crate::redact::redact;
 use crate::store::{content_hash, Store};
 use crate::text::{one_line, truncate};
 use crate::time::{iso, now_ms};
-use crate::{decisions, leases, model, paths, project, recall, Error, Result};
+use crate::{continuation, decisions, leases, model, paths, project, recall, Error, Result};
 
 const BUSY_TIMEOUT: Duration = Duration::from_millis(1500);
 const MAX_PROMPT_BYTES: usize = 300;
@@ -59,6 +61,10 @@ pub struct HookEnv {
     /// briefing can be sent back once to offer the user to tidy it
     /// (`CSM_BOARD_NUDGE=0` turns it off).
     pub board_nudge: bool,
+    /// Whether a session the user asked to keep going (`csm_continue`) can
+    /// be sent back at the end of a turn to carry on with the next steps of
+    /// its checkpoint (`CSM_CONTINUE=0` turns it off).
+    pub continue_runs: bool,
 }
 
 impl HookEnv {
@@ -78,6 +84,7 @@ impl HookEnv {
             recall: !off("CSM_RECALL"),
             save_nudge: !off("CSM_SAVE_NUDGE"),
             board_nudge: !off("CSM_BOARD_NUDGE"),
+            continue_runs: !off("CSM_CONTINUE"),
         }
     }
 }
@@ -397,6 +404,13 @@ fn handle_journal(
             if let Some(dedup_key) = turn_key(store, host, session_id, &agent_id, "prompt", turn, field("prompt"))? {
                 store.record_at(NewEvent { kind: "prompt".into(), summary, dedup_key, ..base }, env.now)?;
             }
+            // The user is back: a run they started ends with their next
+            // message.
+            if agent_id.is_empty() && field("prompt").is_none_or(continuation::from_user) {
+                if let Err(e) = store.end_runs(host.name(), session_id, continuation::USER_SPOKE, env.now) {
+                    log_failure(host.name(), &e.to_string());
+                }
+            }
             let mut notices: Vec<String> =
                 decisions::board_notice(store, host.name(), session_id, &agent_id, &project, env.now)?
                     .into_iter()
@@ -573,13 +587,14 @@ fn handle_journal(
                 store.pause_agent_claims(&peer, &agent_id, env.now)?;
             }
             // Only the main agent answers the user, and a turn already
-            // continued by a hook is not sent back again.
+            // continued by a hook is not sent back again, except by a run
+            // the user started.
             let continued = payload.get("stop_hook_active").and_then(Value::as_bool).unwrap_or(false);
-            if event_name != "Stop" || !agent_id.is_empty() || continued {
+            if event_name != "Stop" || !agent_id.is_empty() {
                 return Ok(None);
             }
             let mut reason = None;
-            if let Some(reply) = reply.filter(|_| env.claim_check) {
+            if let Some(reply) = reply.filter(|_| env.claim_check && !continued) {
                 match recall::claim_check(store, host.name(), session_id, &project, reply, env.now) {
                     Ok(check) => reason = check,
                     Err(e) => log_failure(host.name(), &e.to_string()),
@@ -588,15 +603,23 @@ fn handle_journal(
             // One thing at a time: the nudge waits for a turn the claim
             // check lets through. With `--messaging` this hook sees every
             // tool call, so it knows what the session itself saved.
-            if reason.is_none() && env.save_nudge {
+            if reason.is_none() && env.save_nudge && !continued {
                 match recall::save_nudge(store, host.name(), session_id, &project, env.messaging, env.now) {
                     Ok(nudge) => reason = nudge,
                     Err(e) => log_failure(host.name(), &e.to_string()),
                 }
             }
-            if reason.is_none() && env.board_nudge {
+            if reason.is_none() && env.board_nudge && !continued {
                 match recall::board_nudge(store, host.name(), session_id, &project, env.now) {
                     Ok(nudge) => reason = nudge,
+                    Err(e) => log_failure(host.name(), &e.to_string()),
+                }
+            }
+            // Last: a session on a run answers for its reply first, and the
+            // run takes the Stop after that.
+            if reason.is_none() && env.continue_runs {
+                match continuation::next_turn(store, host.name(), session_id, env.now) {
+                    Ok(next) => reason = next,
                     Err(e) => log_failure(host.name(), &e.to_string()),
                 }
             }
@@ -609,6 +632,10 @@ fn handle_journal(
             let dedup_key = turn.map(|t| format!("{how}:{t}"));
             let end = NewEvent { kind: "turn_end".into(), detail: Some(how.into()), dedup_key, ..base };
             store.record_at(end, env.now)?;
+            if agent_id.is_empty() {
+                let why = if how == "error" { continuation::FAILED } else { continuation::INTERRUPTED };
+                store.end_runs(host.name(), session_id, why, env.now)?;
+            }
             Ok(None)
         }
         "SessionEnd" => {
@@ -617,6 +644,7 @@ fn handle_journal(
             store.record_at(end, env.now)?;
             if agent_id.is_empty() {
                 store.release_claims(&peer, None)?;
+                store.end_runs(host.name(), session_id, continuation::SESSION_ENDED, env.now)?;
             }
             Ok(None)
         }
@@ -814,6 +842,7 @@ mod tests {
             recall: true,
             save_nudge: true,
             board_nudge: true,
+            continue_runs: true,
         }
     }
 
@@ -1776,5 +1805,80 @@ mod tests {
         send(&store, Host::Claude, post, 20);
         assert_eq!(checkpoint().model.as_deref(), Some("claude-opus-5-5"), "the model the session was running as");
         assert_eq!((checkpoint().host.as_str(), checkpoint().session_id.as_deref()), ("claude", Some("s1")));
+    }
+
+    #[test]
+    fn a_session_on_a_run_is_sent_back_until_the_user_speaks() {
+        let store = Store::open_in_memory().unwrap();
+        let ask = |text: &str| json!({ "hook_event_name": "UserPromptSubmit", "session_id": "s1", "cwd": DIR, "prompt": text });
+        let stop = |continued: bool| {
+            json!({ "hook_event_name": "Stop", "session_id": "s1", "cwd": DIR, "stop_hook_active": continued,
+                    "last_assistant_message": "That step is in." })
+        };
+        let start = |host: &str, session: &str| {
+            let peer = store.register_peer(&project(), host, session, None, "active", 1).unwrap();
+            store.start_run(&peer, 5, 1).unwrap();
+        };
+        // What csm_checkpoint records for a session csm can name.
+        let checkpoint = |host: &str, session: &str, next: &[&str]| {
+            let handoff = crate::journal::Checkpoint {
+                project: project(),
+                host: host.into(),
+                session_id: Some(session.into()),
+                summary: "Where the work stands".into(),
+                next: next.iter().map(|step| step.to_string()).collect(),
+                ..Default::default()
+            };
+            store.checkpoint(handoff).unwrap();
+        };
+        let reason = |out: Option<String>| {
+            let out: Value = serde_json::from_str(&out.expect("sent back")).unwrap();
+            assert_eq!(out["decision"], "block");
+            out["reason"].as_str().unwrap().to_string()
+        };
+        let ended = || store.runs(1).unwrap()[0].ended.clone();
+
+        send(&store, Host::Claude, ask("work through the list and keep going"), 10_000);
+        start("claude", "s1");
+        checkpoint("claude", "s1", &["wire the hook", "write the README"]);
+        let off = HookEnv { continue_runs: false, ..env(20_000) };
+        assert!(handle(&store, Host::Claude, &stop(false), &off).unwrap().is_none(), "turned off");
+        let mut sub = stop(false);
+        sub["hook_event_name"] = json!("SubagentStop");
+        sub["agent_id"] = json!("a1");
+        assert!(send(&store, Host::Claude, sub, 21_000).is_none(), "a subagent answers its parent");
+        let first = reason(send(&store, Host::Claude, stop(false), 30_000));
+        assert!(first.starts_with("CSM continue (1 of 5): ") && first.contains("\n1. wire the hook\n"), "{first}");
+
+        // Every later Stop of the turn says a hook already continued it.
+        checkpoint("claude", "s1", &["write the README"]);
+        assert!(reason(send(&store, Host::Claude, stop(true), 40_000)).starts_with("CSM continue (2 of 5): "));
+        // What a host or csm puts in the prompt stream is not the user.
+        send(&store, Host::Claude, ask("CSM continue (2 of 5): the user asked this session to keep going"), 41_000);
+        send(&store, Host::Claude, ask("<task-notification>build finished</task-notification>"), 42_000);
+        checkpoint("claude", "s1", &["write the README", "tag the release"]);
+        assert!(reason(send(&store, Host::Claude, stop(true), 50_000)).starts_with("CSM continue (3 of 5): "));
+
+        send(&store, Host::Claude, ask("wait, stop there"), 60_000);
+        assert_eq!(ended(), continuation::USER_SPOKE);
+        checkpoint("claude", "s1", &["tag the release"]);
+        assert!(send(&store, Host::Claude, stop(false), 70_000).is_none(), "the user is back");
+
+        send(&store, Host::Claude, ask("keep going then"), 80_000);
+        start("claude", "s1");
+        let interrupt = json!({ "hook_event_name": "Interrupt", "session_id": "s1", "cwd": DIR, "turn_id": "t9" });
+        send(&store, Host::Claude, interrupt, 81_000);
+        assert_eq!(ended(), continuation::INTERRUPTED);
+        send(&store, Host::Claude, ask("and once more"), 90_000);
+        start("claude", "s1");
+        send(&store, Host::Claude, json!({ "hook_event_name": "SessionEnd", "session_id": "s1", "cwd": DIR }), 91_000);
+        assert_eq!(ended(), continuation::SESSION_ENDED);
+
+        // Codex continues a Stop the same way.
+        start("codex", "c1");
+        checkpoint("codex", "c1", &["port the fix"]);
+        let stop = json!({ "hook_event_name": "Stop", "session_id": "c1", "cwd": DIR, "turn_id": "t1",
+                           "stop_hook_active": false, "last_assistant_message": "That step is in." });
+        assert!(reason(send(&store, Host::Codex, stop, 100_000)).starts_with("CSM continue (1 of 5): "));
     }
 }

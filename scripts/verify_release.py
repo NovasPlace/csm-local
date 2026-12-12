@@ -315,10 +315,11 @@ def verify_runtime(exe, base, skill, version, verify):
     messages = {item["id"]: item for item in map(json.loads, replies.splitlines())}
     expected_tools = {"csm_save", "csm_search", "csm_list", "csm_delete", "csm_status", "csm_brief", "csm_checkpoint",
                       "csm_connect", "csm_peers", "csm_send", "csm_inbox", "csm_ack", "csm_message_status", "csm_wait",
-                      "csm_decide", "csm_decisions", "csm_claim", "csm_release", "csm_save_visual", "csm_visual"}
+                      "csm_decide", "csm_decisions", "csm_claim", "csm_release", "csm_save_visual", "csm_visual",
+                      "csm_continue"}
     verify.check("mcp_initialize_succeeds", messages[1]["result"]["serverInfo"]["version"] == version)
-    verify.check("mcp_exposes_exactly_twenty_tools", {tool["name"] for tool in messages[2]["result"]["tools"]} == expected_tools
-                 and len(messages[2]["result"]["tools"]) == 20)
+    verify.check("mcp_exposes_exactly_twenty_one_tools", {tool["name"] for tool in messages[2]["result"]["tools"]} == expected_tools
+                 and len(messages[2]["result"]["tools"]) == 21)
     result = messages[3]["result"]
     verify.check("mcp_recalls_unicode_checkpoint", not result.get("isError") and checkpoint in result["content"][0]["text"])
 

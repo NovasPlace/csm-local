@@ -11,7 +11,7 @@ use csm_local::mcp::{inbox_json, message_json, wait_for_messages, Server};
 use csm_local::messaging::NewMessage;
 use csm_local::store::{Filter, NewMemory, Store};
 use csm_local::visual::{self, NewVisual, Picture};
-use csm_local::{hook, paths, project, setup, wake, Error, Result};
+use csm_local::{continuation, hook, paths, project, setup, wake, Error, Result};
 
 #[derive(Parser)]
 #[command(name = "csm", version, about = "Local-first, private cross-session memory for coding agents")]
@@ -261,6 +261,12 @@ enum Command {
     Wake {
         #[command(subcommand)]
         action: WakeCommand,
+    },
+    /// List the sessions asked to keep going without you (csm_continue), newest first (JSON)
+    Continue {
+        /// End every run still going
+        #[arg(long)]
+        off: bool,
     },
     /// Count sessions started in FOLDER as part of another project; with no arguments, list links
     Link {
@@ -984,6 +990,11 @@ fn run(cli: Cli) -> Result<()> {
             WakeCommand::Run { once } => wake::run_daemon(&store, once)?,
             WakeCommand::CodexCall => unreachable!("handled before opening the store"),
         },
+        Command::Continue { off } => {
+            let ended = if off { store.end_all_runs(continuation::TURNED_OFF, now_ms())? } else { 0 };
+            let runs: Vec<_> = store.runs(20)?.iter().map(continuation::Run::json).collect();
+            print_json(&serde_json::json!({"ended": ended, "runs": runs}));
+        }
         Command::Mcp { project } => {
             let project = resolve_project(&store, project)?;
             Server::new(store, project).run_stdio()?;

@@ -153,6 +153,27 @@ checkpoint of up to two other sessions that were at work while that session was.
 A session that stopped before that one started is left out, since that one's
 briefing already had its checkpoint.
 
+### Keeping a session going
+
+An agent stops when its turn ends and waits for you. When you tell a session to
+keep going on its own ("work through the list and keep going"), it calls
+`csm_continue`. From then on, each time it stops with a new checkpoint that
+lists next steps, its Stop hook sends it back to carry on with them.
+
+- **Bounded.** A run sends a session back 10 times unless told otherwise, and
+  at most 30. A session gets one run per message from you.
+- **How it ends.** A checkpoint that lists no next steps, a stop without a new
+  checkpoint or with the same steps, your next message, the end of the session,
+  or `csm_continue` with `off`.
+- **It approves nothing.** What a session is sent back with says that a step
+  that needs your decision or sign-off stays yours. Permission prompts and
+  usage limits apply as always.
+- **What it needs.** The session must have called `csm_connect`, which takes
+  `csm setup --messaging`. Only the main agent is sent back.
+
+`csm continue` lists the newest runs and how each ended, and `csm continue
+--off` ends every run still going. `CSM_CONTINUE=0` turns the mode off.
+
 ### Standing decisions
 
 A decision you tell one session reaches every session in the
@@ -248,8 +269,8 @@ so CSM tells them apart through the hooks.
   file it is about to edit, once per subagent.
 - **Its own model.** A subagent's records carry the model it ran on.
 
-The session briefing, recall on a request, the claim check and the save nudge
-apply to the main agent only: a subagent's prompt comes from its parent, and
+The session briefing, recall on a request, the claim check, the save nudge and
+being sent back to keep going apply to the main agent only: a subagent's prompt comes from its parent, and
 only the main agent answers you.
 
 ### Messaging and idle wake
@@ -286,6 +307,7 @@ its file.
 | `CSM_CLAIM_CHECK=0` | No claim check |
 | `CSM_SAVE_NUDGE=0` | No save nudge |
 | `CSM_BOARD_NUDGE=0` | No board nudge |
+| `CSM_CONTINUE=0` | No session is sent back to keep going |
 | `CSM_BRIEF_BYTES` | Briefing size, 1,000 to 7,000 bytes |
 
 Set them in the environment the agent inherits, then restart it. `csm export`
@@ -296,17 +318,18 @@ permanently deletes a project's records and stored pictures. See
 
 ### Tools and commands
 
-The MCP server has twenty tools:
+The MCP server has twenty-one tools:
 `csm_brief`, `csm_search`, `csm_save`, `csm_list`, `csm_delete`,
 `csm_checkpoint`, `csm_save_visual`, `csm_visual`, `csm_status`, `csm_decide`,
-`csm_decisions`, `csm_claim`, `csm_release`, `csm_connect`, `csm_peers`,
-`csm_send`, `csm_inbox`, `csm_ack`, `csm_message_status` and `csm_wait`.
+`csm_decisions`, `csm_claim`, `csm_release`, `csm_continue`, `csm_connect`,
+`csm_peers`, `csm_send`, `csm_inbox`, `csm_ack`, `csm_message_status` and
+`csm_wait`.
 
 The command line has the same operations and a few of its own: `save`, `search`,
 `list`, `delete`, `brief`, `journal`, `checkpoint`, `visual`, `decide`,
 `decisions`, `status`, `export`, `forget`, `peers`, `send`, `inbox`, `ack`,
-`message-status`, `wait`, `claim`, `release`, `wake`, `link`, `unlink` and
-`setup`.
+`message-status`, `wait`, `claim`, `release`, `continue`, `wake`, `link`,
+`unlink` and `setup`.
 
 ### What has been tried
 
@@ -319,7 +342,7 @@ record and on what a session saves. Saved pictures are newer: they have run in
 the test suite and in a scripted MCP session, not yet in a live Claude Code or
 Codex session. The verify recipe is newer still: it has run in the test suite
 and in scripted hook turns against a copy of a real database, not yet in a live
-session.
+session. The same goes for keeping a session going (`csm_continue`).
 
 Under Codex, a live Codex CLI session of four turns was run on 2026-11-21 and
 asked to quote what it received. Its model quoted the project card from the

@@ -1,7 +1,7 @@
 # Unreleased — saved pictures, a checkpoint per session, a pinned board
 
-Not released yet; the build still calls itself 0.4.0. The runtime exposes twenty
-MCP tools.
+Not released yet; the build still calls itself 0.4.0. The runtime exposes
+twenty-one MCP tools.
 
 - **Saved pictures.** `csm_save_visual` keeps a PNG or JPEG file as a project
   memory under a name, with a caption and optional notes and tags. `csm_visual`
@@ -41,13 +41,22 @@ MCP tools.
   or more than eight are pinned, a session is sent back once at the end of a
   turn to offer the user to tidy it, at most once a week per project.
   `CSM_BOARD_NUDGE=0` turns it off.
+- **Keeping a session going.** A session the user tells to keep going calls
+  `csm_continue` (after `csm_connect`). Each time it then stops with a new
+  checkpoint that lists next steps, its Stop hook sends it back to carry on, 10
+  times unless told otherwise and at most 30. The run ends when a checkpoint
+  lists none, at a stop without a new checkpoint or with the same steps, at the
+  user's next message or the end of the session, or with `off`; a session gets
+  one run per message from the user. `csm continue` lists runs and
+  `csm continue --off` ends them. `CSM_CONTINUE=0` turns it off.
 
-The pictures' table and the decisions' `pinned` column are added when a
-database is opened and the schema version stays at 3, so a 0.4.0 process still
-running keeps working: it sees a picture as a memory of kind `visual`, and a
-pinned decision as an ordinary one. A picture it deletes leaves its files on
-disk until `csm forget` from a newer build. Restart hosts to load the two new
-tools and the new `csm_decide` options.
+The pictures' table, the runs' table and the decisions' `pinned` column are
+added when a database is opened and the schema version stays at 3, so a 0.4.0
+process still running keeps working: it sees a picture as a memory of kind
+`visual`, and a pinned decision as an ordinary one, and its hooks send no
+session back to keep going. A picture it deletes leaves its files on disk until
+`csm forget` from a newer build. Restart hosts to load the three new tools and
+the new `csm_decide` options.
 
 # CSM Local 0.4.0 — 2026-11-28
 

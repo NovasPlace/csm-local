@@ -270,6 +270,7 @@ impl Store {
         store.init_claims()?;
         store.init_models()?;
         store.init_visuals()?;
+        store.init_continuation()?;
         Ok(store)
     }
 
@@ -578,6 +579,7 @@ impl Store {
         let links = tx.execute("DELETE FROM csm_project_links WHERE alias = ?1 OR project = ?1", [project])?;
         let decisions = tx.execute("DELETE FROM csm_decisions WHERE project = ?1", [project])?;
         tx.execute("DELETE FROM csm_decisions_seen WHERE project = ?1", [project])?;
+        tx.execute("DELETE FROM csm_runs WHERE project = ?1", [project])?;
         // Claims by this project's sessions, and other sessions' claims on its files.
         tx.execute(
             "DELETE FROM csm_file_claims WHERE project = ?1 OR substr(path, 1, length(?2)) = ?2",

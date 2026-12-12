@@ -6,6 +6,7 @@
 pub mod brief;
 pub mod capture;
 pub mod claims;
+pub mod continuation;
 pub mod decisions;
 pub mod hook;
 pub mod journal;

@@ -17,6 +17,7 @@ fn env() -> HookEnv {
         recall: true,
         save_nudge: true,
         board_nudge: true,
+        continue_runs: true,
     }
 }
 
