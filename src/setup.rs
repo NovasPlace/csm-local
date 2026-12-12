@@ -283,6 +283,7 @@ fn plan_claude(env: &SetupEnv, opts: &Options, plan: &mut Plan) -> Result<()> {
     let settings = env.home.join(".claude").join("settings.json");
     let before = read_optional(&settings)?;
     let mut root = parse_json_object(before.as_deref(), &settings)?;
+    let was = root.clone();
     let wakeup = opts.wakeup || has_wake_hooks(&root);
     let messaging = opts.messaging || wakeup || has_messaging_hooks(&root);
     let expanded = inbox_hooks(CLAUDE_HOOKS, messaging);
@@ -299,8 +300,10 @@ fn plan_claude(env: &SetupEnv, opts: &Options, plan: &mut Plan) -> Result<()> {
             }
         }
     }
-    let after = render_json(&root, before.as_deref());
-    if before.as_deref() != Some(after.as_str()) && !(before.is_none() && opts.uninstall) {
+    // Only a change of value is a change: a host that saved the file with
+    // its own spacing or key order has undone nothing.
+    if root != was {
+        let after = render_json(&root, before.as_deref());
         let describe = if opts.uninstall {
             "remove csm's hooks".to_string()
         } else {
@@ -394,12 +397,13 @@ fn plan_codex(env: &SetupEnv, opts: &Options, plan: &mut Plan) -> Result<()> {
         let before = read_optional(&hooks_path)?;
         if before.is_some() || !opts.uninstall {
             let mut root = parse_json_object(before.as_deref(), &hooks_path)?;
+            let was = root.clone();
             let messaging = opts.messaging || has_messaging_hooks(&root);
             let expanded = inbox_hooks(CODEX_HOOKS, messaging);
             let wanted = if opts.uninstall { &[][..] } else { &expanded };
             merge_hooks(&mut root, wanted, &env.messaging_hook_command(Agent::Codex, messaging))?;
-            let after = render_json(&root, before.as_deref());
-            if before.as_deref() != Some(after.as_str()) {
+            if root != was {
+                let after = render_json(&root, before.as_deref());
                 let describe = if opts.uninstall {
                     "remove csm's hooks".to_string()
                 } else {
