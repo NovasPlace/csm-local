@@ -22,6 +22,7 @@ pub mod setup;
 pub mod store;
 mod text;
 mod time;
+pub mod verify;
 pub mod visual;
 pub mod wake;
 

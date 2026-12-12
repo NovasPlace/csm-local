@@ -27,6 +27,7 @@ use crate::journal::{Event, EventQuery, SUGGESTION_PREAMBLE};
 use crate::store::{Filter, Memory, Store, MAX_CARD_BYTES};
 use crate::text::{one_line, truncate};
 use crate::time::ago;
+use crate::verify;
 use crate::Result;
 
 const DAY_MS: i64 = 86_400_000;
@@ -323,10 +324,10 @@ pub fn last_request(store: &Store, host: &str, session_id: &str) -> Result<Optio
 }
 
 /// Run at the end of a main-agent turn whose reply reports a result. When
-/// code changed this turn and nothing ran after the last change, or changed
-/// and the user pushed back on a similar result before, returns the reason
-/// to send the agent back once to say what it verified. At most once per
-/// request.
+/// code changed this turn and nothing ran after the last change, or the
+/// project's verify recipe is not accounted for since then, or the user
+/// pushed back on a similar result before, returns the reason to send the
+/// agent back once to say what it verified. At most once per request.
 pub fn claim_check(
     store: &Store,
     host: &str,
@@ -361,12 +362,17 @@ pub fn claim_check(
     let last_change = turn.iter().position(|e| {
         matches!(e.kind.as_str(), "edit" | "write") && e.ok != Some(false) && e.files.iter().any(|f| is_code(f))
     });
-    if let Some(i) = last_change {
-        let ran_after = turn[..i].iter().any(|e| matches!(e.kind.as_str(), "command" | "test"));
-        if !ran_after && !hedged(reply) {
-            let file = turn[i].files.iter().find(|f| is_code(f)).map(String::as_str).unwrap_or_default();
-            let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+    if let Some(i) = last_change.filter(|_| !hedged(reply)) {
+        let ran: Vec<&Event> = turn[..i].iter().filter(|e| matches!(e.kind.as_str(), "command" | "test")).collect();
+        let file = turn[i].files.iter().find(|f| is_code(f)).map(String::as_str).unwrap_or_default();
+        let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+        if ran.is_empty() {
             gaps.push(format!("No command or test ran after the last change to {name}."));
+        }
+        // Where the project says what shows a change works, any command
+        // will not do.
+        if let Some(recipe) = store.recipe(project)? {
+            gaps.extend(verify::unmet(&recipe, &ran, name, reply));
         }
     }
     // Only a turn that changed code can have produced a new result; without
@@ -1185,6 +1191,94 @@ mod tests {
         ] {
             assert!(claim_check(&store, "claude", "new", P, past, NOW).unwrap().is_none(), "{past}");
         }
+    }
+
+    fn ran(store: &Store, session: &str, command: &str, ok: bool, at: i64) {
+        let e = NewEvent {
+            project: P.into(),
+            host: "claude".into(),
+            session_id: Some(session.into()),
+            kind: "command".into(),
+            summary: format!("Run: {command}"),
+            ok: Some(ok),
+            ..Default::default()
+        };
+        store.record_at(e, at).unwrap();
+    }
+
+    #[test]
+    fn a_result_is_held_against_the_verify_recipe() {
+        let store = Store::open_in_memory().unwrap();
+        let steps = "run: cargo test\nrun: godot --headless\nLoad level 2 and walk to the exit";
+        let recipe = remember(&store, "verify", 3, steps, None);
+        let unseen = "CSM cannot see whether this was done, so say: \"Load level 2 and walk to the exit\".";
+
+        // A command ran, but not one the recipe names; the tests ran before the last change.
+        say(&store, "s1", "prompt", "the dash is too short", NOW - 20 * MIN);
+        touch(&store, "s1", "edit", "src/dash.gd", NOW - 19 * MIN);
+        ran(&store, "s1", "cargo test -q", true, NOW - 18 * MIN);
+        touch(&store, "s1", "edit", "src/dash.gd", NOW - 17 * MIN);
+        ran(&store, "s1", "cargo build", true, NOW - 16 * MIN);
+        let reply = "Fixed: the dash now covers twice the distance.";
+        let reason = claim_check(&store, "claude", "s1", P, reply, NOW).unwrap().expect("sent back");
+        assert!(
+            reason.contains(&format!(
+                "twice the distance\". After the last change to dash.gd, the project's verify recipe (memory \
+                 #{recipe}) is not all accounted for. Did not run: \"cargo test\"; \"godot --headless\". {unseen} \
+                 Before you finish, add a short closing note"
+            )),
+            "{reason}"
+        );
+        assert!(claim_check(&store, "claude", "s1", P, reply, NOW).unwrap().is_none(), "once per request");
+
+        // Nothing ran at all.
+        say(&store, "s1", "prompt", "and the slide", NOW - 15 * MIN);
+        touch(&store, "s1", "edit", "src/slide.gd", NOW - 14 * MIN);
+        let reason = claim_check(&store, "claude", "s1", P, "The slide is fixed.", NOW).unwrap().expect("sent back");
+        assert!(
+            reason.contains("No command or test ran after the last change to slide.gd. After the last"),
+            "{reason}"
+        );
+
+        // Both commands ran after the change; the one run twice last failed.
+        say(&store, "s1", "prompt", "and the jump", NOW - 13 * MIN);
+        touch(&store, "s1", "edit", "src/jump.gd", NOW - 12 * MIN);
+        ran(&store, "s1", "cargo test -q", true, NOW - 11 * MIN);
+        ran(&store, "s1", r#"& "C:\Godot\godot.exe" --Headless --quit"#, true, NOW - 10 * MIN);
+        ran(&store, "s1", "cargo test -q", false, NOW - 9 * MIN);
+        let reason = claim_check(&store, "claude", "s1", P, "The jump is fixed.", NOW).unwrap().expect("sent back");
+        assert!(
+            reason.contains(&format!("is not all accounted for. Failed when last run: \"cargo test\". {unseen}")),
+            "{reason}"
+        );
+        assert!(!reason.contains("Did not run") && !reason.contains("No command"), "{reason}");
+
+        // A reply that says what it did not check is let through.
+        say(&store, "s1", "prompt", "and the wall run", NOW - 8 * MIN);
+        touch(&store, "s1", "edit", "src/wall.gd", NOW - 7 * MIN);
+        let unplayed = "The wall run is fixed in code. I have not played it yet.";
+        assert!(claim_check(&store, "claude", "s1", P, unplayed, NOW).unwrap().is_none(), "the reply says so");
+
+        // Nor is one that speaks to the step csm cannot see, once the commands have run.
+        ran(&store, "s1", "cargo test -q", true, NOW - 7 * MIN + 1);
+        ran(&store, "s1", "godot --headless --quit", true, NOW - 7 * MIN + 2);
+        let played = "The wall run is fixed: I loaded level 2 and walked to the exit, and the run holds.";
+        assert!(claim_check(&store, "claude", "s1", P, played, NOW).unwrap().is_none(), "the reply speaks to it");
+        let reason = claim_check(&store, "claude", "s1", P, "The wall run is fixed.", NOW).unwrap().expect("sent back");
+        assert!(reason.contains(&format!("is not all accounted for. {unseen}")), "{reason}");
+
+        // A recipe of commands that ran, and last passed, asks nothing.
+        remember(&store, "verify", 3, "run: cargo test", None);
+        say(&store, "s1", "prompt", "and the ledge grab", NOW - 6 * MIN);
+        touch(&store, "s1", "edit", "src/ledge.gd", NOW - 5 * MIN);
+        ran(&store, "s1", "cargo test -q", false, NOW - 4 * MIN);
+        ran(&store, "s1", "cargo test -q", true, NOW - 3 * MIN);
+        assert!(claim_check(&store, "claude", "s1", P, "The ledge grab is fixed.", NOW).unwrap().is_none(), "it ran");
+
+        // A turn that changed no code is not held against it.
+        say(&store, "s1", "prompt", "write that up", NOW - 2 * MIN);
+        touch(&store, "s1", "edit", "notes/ledge.md", NOW - MIN);
+        assert!(claim_check(&store, "claude", "s1", P, "The ledge grab is fixed.", NOW).unwrap().is_none(), "prose");
     }
 
     fn remember(store: &Store, kind: &str, importance: i64, content: &str, source: Option<&str>) -> i64 {

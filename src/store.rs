@@ -6,13 +6,14 @@ use serde::Serialize;
 
 use crate::redact::redact;
 use crate::time::{iso, now_ms};
+use crate::verify::{self, VERIFY};
 use crate::visual::{self, VISUAL};
 use crate::{Error, Result};
 
-pub const KINDS: &[&str] = &["note", "lesson", "decision", "fact", "card"];
+pub const KINDS: &[&str] = &["note", "lesson", "decision", "fact", "card", VERIFY];
 /// What search and list can filter on: the kinds above, and the memories
 /// `csm_save_visual` keeps for saved pictures.
-pub const LISTED_KINDS: &[&str] = &["note", "lesson", "decision", "fact", "card", VISUAL];
+pub const LISTED_KINDS: &[&str] = &["note", "lesson", "decision", "fact", "card", VERIFY, VISUAL];
 pub const MAX_CONTENT_CHARS: usize = 20_000;
 /// The project card: what the project is, where things live, how to build,
 /// test and run it. One per project, shown first in every briefing, so it is
@@ -144,8 +145,20 @@ pub struct Saved {
     pub memory: Memory,
     pub duplicate: bool,
     pub redacted: usize,
-    /// Whether this was written over the project's last card.
+    /// Whether this was written over the project's last card or verify
+    /// recipe.
     pub replaced: bool,
+}
+
+impl Saved {
+    /// What a save that replaced something took the place of.
+    pub fn last(&self) -> &'static str {
+        if self.memory.kind == VERIFY {
+            "verify recipe"
+        } else {
+            "card"
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -333,6 +346,9 @@ impl Store {
                 trimmed.len()
             )));
         }
+        if new.kind == VERIFY {
+            verify::check(trimmed)?;
+        }
 
         let content = redact(trimmed);
         let tags = redact(&normalize_tags(&new.tags).join(","));
@@ -341,17 +357,19 @@ impl Store {
 
         let hash = content_hash(&content.text);
         let tx = self.immediate()?;
+        let single = new.kind == CARD || new.kind == VERIFY;
         // The same words saved earlier as a note are not yet the card.
         let existing = self.find_duplicate(&new.project, &hash, &content.text)?;
-        if let Some(existing) = existing.filter(|m| new.kind != CARD || m.kind == CARD) {
+        if let Some(existing) = existing.filter(|m| !single || m.kind == new.kind) {
             return Ok(Saved { memory: existing, duplicate: true, redacted, replaced: false });
         }
-        // A project has one card: a new one is written over the last, which
-        // keeps its number. A deleted row's number would be handed out again.
-        let card = if new.kind == CARD { self.card(&new.project)?.map(|card| card.id) } else { None };
+        // A project has one card and one verify recipe: a new one is written
+        // over the last, which keeps its number. A deleted row's number would
+        // be handed out again.
+        let last = if single { self.only(&new.project, &new.kind)?.map(|last| last.id) } else { None };
         let source = source.map(|s| s.text);
         let model = new.model.as_deref().and_then(crate::model::clean);
-        let id = match card {
+        let id = match last {
             Some(id) => {
                 tx.execute(
                     "UPDATE memories SET content = ?2, tags = ?3, importance = ?4, source = ?5, content_hash = ?6,
@@ -383,15 +401,25 @@ impl Store {
         };
         let memory = self.get(id)?.ok_or_else(|| Error::Invalid(format!("memory #{id} vanished after insert")))?;
         tx.commit()?;
-        Ok(Saved { memory, duplicate: false, redacted, replaced: card.is_some() })
+        Ok(Saved { memory, duplicate: false, redacted, replaced: last.is_some() })
     }
 
     /// The project's card, if it has one.
     pub fn card(&self, project: &str) -> Result<Option<Memory>> {
+        self.only(project, CARD)
+    }
+
+    /// The project's verify recipe, if it has one.
+    pub fn recipe(&self, project: &str) -> Result<Option<Memory>> {
+        self.only(project, VERIFY)
+    }
+
+    /// The project's one memory of a kind it keeps one of.
+    fn only(&self, project: &str, kind: &str) -> Result<Option<Memory>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM memories m WHERE m.project = ?1 AND m.kind = ?2 ORDER BY m.id DESC LIMIT 1"
         ))?;
-        let mut rows = stmt.query_map(params![project, CARD], row_to_memory)?;
+        let mut rows = stmt.query_map(params![project, kind], row_to_memory)?;
         Ok(rows.next().transpose()?)
     }
 
@@ -449,12 +477,12 @@ impl Store {
     }
 
     /// Decisions, lessons and anything marked important, most important
-    /// first. Not the card or saved pictures, which a briefing shows on
-    /// their own.
+    /// first. Not the card, the verify recipe or saved pictures, which a
+    /// briefing shows on their own.
     pub fn key_memories(&self, project: &str, limit: usize) -> Result<Vec<Memory>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM memories m
-             WHERE m.project = ?1 AND m.kind NOT IN ('card', 'visual')
+             WHERE m.project = ?1 AND m.kind NOT IN ('card', 'verify', 'visual')
                AND (m.kind IN ('decision', 'lesson') OR m.importance >= 4)
              ORDER BY m.importance DESC, m.created_at DESC, m.id DESC
              LIMIT ?2"
@@ -983,5 +1011,33 @@ mod tests {
         important.importance = 5;
         store.save(important).unwrap();
         assert!(store.key_memories(P, 10).unwrap().iter().all(|m| m.kind != "card"));
+    }
+
+    #[test]
+    fn a_project_has_one_verify_recipe_beside_its_card() {
+        let store = Store::open_in_memory().unwrap();
+        let card = store.save(new(P, "card", "run: cargo test -q")).unwrap();
+        let first = store.save(new(P, "verify", "run: cargo test -q")).unwrap();
+        assert_eq!((first.duplicate, first.replaced), (false, false), "a card with its words is not the recipe");
+        assert_ne!(first.memory.id, card.memory.id);
+        let steps = "run: cargo test -q\nInstall the build and watch a briefing";
+        let second = store.save(new(P, "verify", steps)).unwrap();
+        assert_eq!((second.duplicate, second.replaced, second.last()), (false, true, "verify recipe"));
+        assert_eq!(second.memory.id, first.memory.id, "the recipe keeps its number");
+        assert_eq!(store.recipe(P).unwrap().unwrap().content, steps);
+        assert_eq!(store.card(P).unwrap().unwrap().content, "run: cargo test -q", "the card is left as it was");
+        assert!(store.recipe(OTHER).unwrap().is_none(), "per project");
+
+        let unnamed = store.save(new(P, "verify", "run:")).unwrap_err().to_string();
+        assert!(unnamed.contains("names the command to look for"), "{unnamed}");
+        let long = store.save(new(P, "verify", &"a".repeat(601))).unwrap_err().to_string();
+        assert!(long.contains("at most 600 bytes and this is 601"), "{long}");
+        assert_eq!(store.recipe(P).unwrap().unwrap().content, steps, "a refused recipe changes nothing");
+
+        // A briefing shows the recipe on its own, not among the key memories.
+        let mut important = new(P, "verify", "run: cargo test");
+        important.importance = 5;
+        store.save(important).unwrap();
+        assert!(store.key_memories(P, 10).unwrap().iter().all(|m| m.kind != "verify"));
     }
 }

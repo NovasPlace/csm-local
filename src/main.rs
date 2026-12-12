@@ -29,7 +29,8 @@ enum Command {
     /// Save a memory for the current project
     Save {
         content: String,
-        /// note, lesson, decision, fact, or card (the one project card every briefing opens with)
+        /// note, lesson, decision, fact, card (the one project card every briefing opens with), or verify (the
+        /// one verify recipe: a step to a line, "run: cargo test" for a command csm can look for)
         #[arg(long, default_value = "note")]
         kind: String,
         /// Comma-separated tags
@@ -558,7 +559,7 @@ fn run(cli: Cli) -> Result<()> {
             if saved.duplicate {
                 println!("Already saved as #{}.", saved.memory.id);
             } else if saved.replaced {
-                println!("Saved #{}, in place of the last card.", saved.memory.id);
+                println!("Saved #{}, in place of the last {}.", saved.memory.id, saved.last());
             } else {
                 println!("Saved #{}.", saved.memory.id);
             }

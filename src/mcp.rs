@@ -24,6 +24,8 @@ const INSTRUCTIONS: &str = "Private, local memory for this project that persists
 csm_brief summarizes earlier sessions (hosts with csm hooks receive it automatically at session start). \
 csm_search recalls saved decisions, lessons and facts; csm_save stores new ones, one idea per memory. \
 csm_save with kind \"card\" keeps the one project card every briefing opens with: what the project is, where things live, how to build, test and run it. \
+csm_save with kind \"verify\" keeps the one verify recipe: the steps that show a change really works here, one to a line, a command csm can look for written as \"run: cargo test\". \
+A result reported after a code change is held against it. \
 csm_checkpoint records progress, next steps and the current goal for the next session. \
 csm_save_visual keeps a picture (a level sketch, a UI mockup, a screenshot) under a name, with exact numbers in its notes; \
 csm_visual returns it as an image with its caption, notes and file path, and csm_brief includes the most important ones. \
@@ -331,7 +333,7 @@ impl Server {
         let mut text = if saved.duplicate {
             format!("Already saved as #{}; nothing added.", saved.memory.id)
         } else if saved.replaced {
-            format!("Saved #{} ({}), in place of the last card.", saved.memory.id, saved.memory.kind)
+            format!("Saved #{} ({}), in place of the last {}.", saved.memory.id, saved.memory.kind, saved.last())
         } else {
             format!("Saved #{} ({}).", saved.memory.id, saved.memory.kind)
         };
@@ -618,7 +620,7 @@ fn tools() -> Value {
     json!([
         {
             "name": "csm_save",
-            "description": "Save a memory for this project: a decision, lesson, fact or note worth knowing in a later session. Keep it to one idea. Kind \"card\" is the project card instead: what the project is, where things live, and how to build, test and run it, in at most 1,000 bytes. A project has one, every briefing opens with it, and saving a new one replaces the last.",
+            "description": "Save a memory for this project: a decision, lesson, fact or note worth knowing in a later session. Keep it to one idea. Kind \"card\" is the project card instead: what the project is, where things live, and how to build, test and run it, in at most 1,000 bytes. A project has one, every briefing opens with it, and saving a new one replaces the last. Kind \"verify\" is the project's verify recipe: the steps that show a change really works here, one to a line, in at most 600 bytes. Write a step csm can check as \"run: \" and the words of one command that identify it, in order (\"run: cargo test\"); any other line is a step only you can vouch for. A project has one and every briefing shows it. When a reply reports a result after a code change, it is sent back once if a \"run:\" command has not run since the last change or failed, or if the reply does not speak to a step csm cannot see.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1072,6 +1074,31 @@ mod tests {
         let tools = request(&mut s, 2, "tools/list", json!({}));
         let save = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "csm_save").unwrap();
         assert!(save["inputSchema"]["properties"]["kind"]["enum"].as_array().unwrap().contains(&json!("card")));
+    }
+
+    #[test]
+    fn a_verify_recipe_is_saved_in_place_of_the_last_and_shown_in_the_briefing() {
+        let mut s = server();
+        let (text, err) = call(&mut s, "csm_save", json!({ "kind": "verify", "content": "run: cargo test -q" }));
+        assert!(!err, "{text}");
+        assert_eq!(text, "Saved #1 (verify).");
+        let newer =
+            json!({ "kind": "verify", "content": "run: cargo test -q\nTry the build on a copy of the database" });
+        let (text, _) = call(&mut s, "csm_save", newer);
+        assert_eq!(text, "Saved #1 (verify), in place of the last verify recipe.");
+        let (text, err) = call(&mut s, "csm_save", json!({ "kind": "verify", "content": "run:" }));
+        assert!(err && text.contains("names the command to look for"), "{text}");
+
+        let (text, _) = call(&mut s, "csm_brief", json!({}));
+        assert!(
+            text.contains("is held against it:\n  run: cargo test -q\n  Try the build on a copy of the database\n"),
+            "{text}"
+        );
+        let (text, _) = call(&mut s, "csm_list", json!({ "kind": "verify" }));
+        assert!(text.starts_with("#1 [verify] "), "{text}");
+        let tools = request(&mut s, 2, "tools/list", json!({}));
+        let save = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "csm_save").unwrap();
+        assert!(save["inputSchema"]["properties"]["kind"]["enum"].as_array().unwrap().contains(&json!("verify")));
     }
 
     #[test]

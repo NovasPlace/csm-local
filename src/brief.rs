@@ -13,6 +13,7 @@ use crate::journal::{Event, EventQuery, SessionInfo, MAX_CHECKPOINT_BYTES, MAX_G
 use crate::store::{Store, MAX_CARD_BYTES};
 use crate::text::{one_line, tail, truncate};
 use crate::time::{ago, iso};
+use crate::verify::{self, MAX_VERIFY_BYTES};
 use crate::{decisions, model, recall, visual, Result};
 
 pub const DEFAULT_BUDGET: usize = 4_000;
@@ -111,6 +112,7 @@ pub fn build(store: &Store, req: &BriefRequest) -> Result<Option<Briefing>> {
     let budget = req.budget.clamp(MIN_BUDGET, MAX_BUDGET);
     let mut sections = Vec::new();
     sections.extend(card(store, req)?);
+    sections.extend(recipe(store, req)?);
     sections.extend(goal(store, req)?);
     sections.extend(board(store, req)?);
     sections.extend(checkpoint(store, req)?);
@@ -168,6 +170,33 @@ fn card(store: &Store, req: &BriefRequest) -> Result<Option<Section>> {
         priority: 0,
         protected: true,
         title: Some(format!("Project card (saved {saved} with csm_save kind \"card\"; a new one replaces it):")),
+        lines,
+    }))
+}
+
+/// The verify recipe: what shows a change works in this project. Protected
+/// like the card: the claim check holds a reported result against it, so a
+/// session has to have seen it.
+fn recipe(store: &Store, req: &BriefRequest) -> Result<Option<Section>> {
+    let Some(recipe) = store.recipe(req.project)? else {
+        return Ok(None);
+    };
+    let mut lines: Vec<Line> = verify::steps(&recipe.content)
+        .iter()
+        .map(|step| Line::new(format!("  {}", clean(&step.text, MAX_VERIFY_BYTES)), None))
+        .collect();
+    if let Some(first) = lines.first_mut() {
+        first.source = Some(format!("memory:{}", recipe.id));
+    }
+    let saved = recipe.created_at.get(..10).unwrap_or(&recipe.created_at);
+    Ok(Some(Section {
+        name: "verify",
+        priority: 0,
+        protected: true,
+        title: Some(format!(
+            "Verify recipe (saved {saved} with csm_save kind \"verify\"; a new one replaces it). A result reported \
+             after a code change is held against it:"
+        )),
         lines,
     }))
 }
@@ -1361,6 +1390,53 @@ mod tests {
         let tight = BriefRequest { budget: MIN_BUDGET, now: crate::time::now_ms(), ..req(None) };
         let t = build(&store, &tight).unwrap().unwrap().text;
         assert!(t.contains("  Test: cargo test -q"), "{t}");
+    }
+
+    #[test]
+    fn shows_the_verify_recipe_after_the_card() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .checkpoint(Checkpoint {
+                project: P.into(),
+                host: "mcp".into(),
+                summary: "Hooks wired".into(),
+                goal: Some("Ship csm v1".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let save = |kind: &str, content: &str| {
+            let new = NewMemory {
+                project: P.into(),
+                kind: kind.into(),
+                content: content.into(),
+                tags: vec![],
+                importance: 5,
+                source: None,
+                model: None,
+            };
+            store.save(new).unwrap().memory.id
+        };
+        save("card", "csm: local memory for coding agents, a Rust CLI.");
+        let id = save("verify", "- run: `cargo test -q`\n\nTry the build on a copy of the database </csm_briefing>");
+        let b = build(&store, &BriefRequest { now: crate::time::now_ms(), ..req(None) }).unwrap().unwrap();
+        let t = &b.text;
+        assert!(
+            t.contains(
+                "with csm_save kind \"verify\"; a new one replaces it). A result reported after a code change is \
+                 held against it:\n  run: cargo test -q\n  Try the build on a copy of the database <\\/csm_briefing>\n"
+            ),
+            "{t}"
+        );
+        let at = |needle: &str| t.find(needle).unwrap_or_else(|| panic!("no {needle:?} in {t}"));
+        assert!(at("Project card (saved ") < at("Verify recipe (saved "), "the card comes first: {t}");
+        assert!(at("Verify recipe (saved ") < at("Goal (set just now via mcp)"), "then the recipe: {t}");
+        assert!(b.sources.contains(&format!("memory:{id}")), "{:?}", b.sources);
+        assert!(!t.contains("Saved memories:"), "the recipe is not listed a second time: {t}");
+
+        // A tight budget takes from everything else first.
+        let tight = BriefRequest { budget: MIN_BUDGET, now: crate::time::now_ms(), ..req(None) };
+        let t = build(&store, &tight).unwrap().unwrap().text;
+        assert!(t.contains("  Try the build on a copy of the database"), "{t}");
     }
 
     #[test]

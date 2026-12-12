@@ -60,7 +60,7 @@ static EXIT_CODE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?mi)^\s*(?:exit code|process exited with code)\s*:?\s*(-?\d+)").unwrap());
 
 /// Splits a shell command line into its simple commands.
-static COMMAND_SEPARATOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"&&|\|\||[;|&\n]").unwrap());
+pub(crate) static COMMAND_SEPARATOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"&&|\|\||[;|&\n]").unwrap());
 
 /// Commands that only look at things. Codex has no file-reading tool, so a
 /// third of its shell calls are reads like these; they are not work.

@@ -43,6 +43,7 @@ A new session starts with a briefing of at most 4,000 bytes (`CSM_BRIEF_BYTES`,
 from 1,000 to 7,000). In order, it holds:
 
 - the project card
+- the project's verify recipe
 - the project's current goal
 - your standing decisions, pinned ones first
 - the last checkpoint, with its next steps and blockers
@@ -57,9 +58,9 @@ from 1,000 to 7,000). In order, it holds:
 - saved pictures, each with its caption and stored file path (text only)
 - recent changes by other sessions, including sessions started in other folders
 
-When room is short the least important sections go first. The card, the goal,
-the decisions and the last checkpoint are kept, and a long checkpoint is
-shortened before a decision is dropped.
+When room is short the least important sections go first. The card, the verify
+recipe, the goal, the decisions and the last checkpoint are kept, and a long
+checkpoint is shortened before a decision is dropped.
 
 After a compaction or a resume, the briefing describes the session itself in
 place of the one before it: its last request and reply, the project files it
@@ -79,6 +80,12 @@ A session does not have to search for them:
 - **Project card.** One memory of kind `card` per project, at most 1,000 bytes,
   says what the project is, where things live and how to build, test and run it.
   Every briefing opens with it, and saving a new one replaces the last.
+- **Verify recipe.** One memory of kind `verify` per project, at most 600 bytes,
+  says what shows a change really works there, a step to a line. A step
+  written `run: cargo test` names a command CSM can look for. Any other line,
+  such as "Load level 2 and walk to the exit", is a step only the agent can
+  vouch for. Every briefing shows it after the card, saving a new one replaces
+  the last, and the claim check holds reported results against it.
 - **Recall on a request.** When you type a request, up to three saved memories
   that match it are shown to the agent. A match shares at least two words that
   the memory repeats or opens with, one of them particular to the project.
@@ -188,6 +195,19 @@ From the command line: `csm decide TEXT [--pin | --unpin] [--withdraw ID,...]`.
   verified. Under Codex a command counts from the moment it starts, because
   Codex reports a command's end only once it has exited. `CSM_CLAIM_CHECK=0`
   turns it off.
+- **Claim check against the verify recipe.** In a project that has a verify
+  recipe, any command will not do. The agent is also sent back when a `run:`
+  command has not run since the last change, when it failed the last time it
+  ran, or when the reply does not speak to a step CSM cannot see.
+  - A command counts when one command on its line has the step's words in
+    order, letter case, quotes and slash direction aside: `run: cargo test` is
+    met by `cd app && cargo test -q`, and not by `cargo build && npm test`.
+    The journal keeps the first 200 bytes of a command line, so a step names
+    words near its start.
+  - A reply speaks to a step when it has most of the step's words, whether it
+    says the step was done or not.
+  - A reply that says what it did not check is let through, as without a
+    recipe.
 
 ### Working in parallel
 
@@ -297,7 +317,9 @@ claim warnings (including between sibling subagents), related earlier requests,
 memory recall, the claim check, the save nudge, and model stamps on what hooks
 record and on what a session saves. Saved pictures are newer: they have run in
 the test suite and in a scripted MCP session, not yet in a live Claude Code or
-Codex session.
+Codex session. The verify recipe is newer still: it has run in the test suite
+and in scripted hook turns against a copy of a real database, not yet in a live
+session.
 
 Under Codex, a live Codex CLI session of four turns was run on 2026-11-21 and
 asked to quote what it received. Its model quoted the project card from the
