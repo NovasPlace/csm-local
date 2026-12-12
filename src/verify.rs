@@ -26,7 +26,7 @@ pub const VERIFY: &str = "verify";
 pub const MAX_VERIFY_BYTES: usize = 600;
 const RUN: &str = "run:";
 /// How the journal starts the summary of a command.
-const RAN: &str = "Run: ";
+pub(crate) const RAN: &str = "Run: ";
 
 impl Store {
     /// Adds the `shows` column to the journal, an extension next to the core
@@ -105,7 +105,7 @@ pub fn check(recipe: &str) -> Result<()> {
 
 /// A command line as two are compared: letter case, quotes and the
 /// direction of slashes aside.
-fn plain(command: &str) -> String {
+pub(crate) fn plain(command: &str) -> String {
     one_line(&command.to_lowercase().replace('\\', "/").replace(['"', '\'', '`'], ""))
 }
 

@@ -533,7 +533,7 @@ const CLAIM_WORDS: &[&str] = &["pass", "passe", "test", "check", "verifi", "conf
 const PUSHBACK_DAYS: i64 = 30;
 
 /// A change that something could be run against: not prose, not scratch.
-fn is_code(path: &str) -> bool {
+pub(crate) fn is_code(path: &str) -> bool {
     let lower = path.to_ascii_lowercase().replace('\\', "/");
     let prose = [".md", ".markdown", ".txt", ".rst", ".adoc"].iter().any(|ext| lower.ends_with(ext));
     !prose && !lower.contains("/scratchpad/")

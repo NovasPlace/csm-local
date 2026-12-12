@@ -98,6 +98,17 @@ A session does not have to search for them:
   it last saved a memory, a checkpoint or a decision is sent back once, at the
   end of a turn, to save what a later session could not see in the code, or to
   say there is nothing. `CSM_SAVE_NUDGE=0` turns it off.
+- **Lesson offer.** When a command of the session's failed, code changed, and
+  the same command then passed, the agent is sent back once, at the end of the
+  turn, with the command, what it failed with and the files changed. It saves
+  what was wrong as a lesson, or says it was a slip. CSM saves nothing itself.
+  - Two runs are of the same command when their lines are run for the same
+    thing, a `cd`, an `echo`, a variable or a redirection aside, or show the
+    same command of the verify recipe.
+  - A session that saved anything after the failure is not asked, and a change
+    to prose or to a scratchpad file does not count as a change to code.
+  - It waits for a turn the claim check lets through, and comes before the
+    save nudge. `CSM_LESSON_OFFER=0` turns it off.
 
 ### Saved pictures
 
@@ -271,7 +282,7 @@ so CSM tells them apart through the hooks.
   file it is about to edit, once per subagent.
 - **Its own model.** A subagent's records carry the model it ran on.
 
-The session briefing, recall on a request, the claim check, the save nudge and
+The session briefing, recall on a request, the claim check, the lesson offer, the save nudge and
 being sent back to keep going apply to the main agent only: a subagent's prompt comes from its parent, and
 only the main agent answers you.
 
@@ -308,6 +319,7 @@ its file.
 | `CSM_RECALL=0` | No related earlier requests, and no memory or decision recall |
 | `CSM_CLAIM_CHECK=0` | No claim check |
 | `CSM_SAVE_NUDGE=0` | No save nudge |
+| `CSM_LESSON_OFFER=0` | No lesson offer |
 | `CSM_BOARD_NUDGE=0` | No board nudge |
 | `CSM_CONTINUE=0` | No session is sent back to keep going |
 | `CSM_BRIEF_BYTES` | Briefing size, 1,000 to 7,000 bytes |
@@ -344,7 +356,8 @@ record and on what a session saves. Saved pictures are newer: they have run in
 the test suite and in a scripted MCP session, not yet in a live Claude Code or
 Codex session. The verify recipe is newer still: it has run in the test suite
 and in scripted hook turns against a copy of a real database, not yet in a live
-session. The same goes for keeping a session going (`csm_continue`).
+session. The same goes for keeping a session going (`csm_continue`) and for the
+lesson offer.
 
 Under Codex, a live Codex CLI session of four turns was run on 2026-11-21 and
 asked to quote what it received. Its model quoted the project card from the

@@ -79,6 +79,13 @@ counts again from there. What the agent saves is its own writing, redacted like
 any other memory. The hooks note that a save happened, not what was saved. Set
 `CSM_SAVE_NUDGE=0` to turn it off.
 
+When a command of a session's failed, code changed, and the same command then
+passed, CSM sends the agent back once to save what was wrong as a lesson, or to
+say it was a slip. The message quotes what the journal already holds: the
+command, the end of its output and the names of the files changed. CSM saves
+nothing for it; a lesson the agent saves is its own writing, redacted like any
+other memory. Set `CSM_LESSON_OFFER=0` to turn it off.
+
 When a project's decision board holds more than 30 decisions and none is
 pinned, or more than eight are pinned, CSM sends a session back once, at most
 once a week per project, to offer the user to tidy the board. The agent changes

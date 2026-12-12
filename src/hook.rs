@@ -25,7 +25,7 @@ use crate::redact::redact;
 use crate::store::{content_hash, Store};
 use crate::text::{one_line, truncate};
 use crate::time::{iso, now_ms};
-use crate::{continuation, decisions, leases, model, paths, project, recall, verify, Error, Result};
+use crate::{continuation, decisions, episode, leases, model, paths, project, recall, verify, Error, Result};
 
 const BUSY_TIMEOUT: Duration = Duration::from_millis(1500);
 const MAX_PROMPT_BYTES: usize = 300;
@@ -57,6 +57,10 @@ pub struct HookEnv {
     /// sent back once to save what the next one needs
     /// (`CSM_SAVE_NUDGE=0` turns it off).
     pub save_nudge: bool,
+    /// Whether a session whose command failed, and passed after a change to
+    /// code, can be sent back once to save what was wrong as a lesson
+    /// (`CSM_LESSON_OFFER=0` turns it off).
+    pub lesson_offer: bool,
     /// Whether a session in a project whose decision board has outgrown the
     /// briefing can be sent back once to offer the user to tidy it
     /// (`CSM_BOARD_NUDGE=0` turns it off).
@@ -83,6 +87,7 @@ impl HookEnv {
             claim_check: !off("CSM_CLAIM_CHECK"),
             recall: !off("CSM_RECALL"),
             save_nudge: !off("CSM_SAVE_NUDGE"),
+            lesson_offer: !off("CSM_LESSON_OFFER"),
             board_nudge: !off("CSM_BOARD_NUDGE"),
             continue_runs: !off("CSM_CONTINUE"),
         }
@@ -602,9 +607,17 @@ fn handle_journal(
                     Err(e) => log_failure(host.name(), &e.to_string()),
                 }
             }
-            // One thing at a time: the nudge waits for a turn the claim
-            // check lets through. With `--messaging` this hook sees every
-            // tool call, so it knows what the session itself saved.
+            // One thing at a time: an offer or a nudge waits for a turn the
+            // claim check lets through. With `--messaging` this hook sees
+            // every tool call, so it knows what the session itself saved.
+            // What the session just worked out comes before what it has not
+            // saved in general.
+            if reason.is_none() && env.lesson_offer && !continued {
+                match episode::offer(store, host.name(), session_id, &project, env.messaging, env.now) {
+                    Ok(offer) => reason = offer,
+                    Err(e) => log_failure(host.name(), &e.to_string()),
+                }
+            }
             if reason.is_none() && env.save_nudge && !continued {
                 match recall::save_nudge(store, host.name(), session_id, &project, env.messaging, env.now) {
                     Ok(nudge) => reason = nudge,
@@ -860,6 +873,7 @@ mod tests {
             claim_check: true,
             recall: true,
             save_nudge: true,
+            lesson_offer: true,
             board_nudge: true,
             continue_runs: true,
         }
@@ -1629,6 +1643,55 @@ mod tests {
         send(&store, Host::Codex, run("call_1", "PreToolUse", &all), 13);
         let started = events(&store).into_iter().find(|e| e.host == "codex").expect("the start");
         assert_eq!(started.shows.len(), 3, "{started:?}");
+    }
+
+    #[test]
+    fn a_fixed_failure_is_offered_as_a_lesson_once_the_claim_check_lets_a_turn_through() {
+        let store = Store::open_in_memory().unwrap();
+        let ask = |text: &str| json!({ "hook_event_name": "UserPromptSubmit", "session_id": "s1", "cwd": DIR, "prompt": text });
+        let run = |id: &str, failed: bool| {
+            let mut payload = json!({ "hook_event_name": "PostToolUse", "session_id": "s1", "cwd": DIR, "tool_name": "Bash",
+                                      "tool_use_id": id, "tool_input": { "command": "cargo test -q" }, "tool_response": {} });
+            if failed {
+                payload["hook_event_name"] = json!("PostToolUseFailure");
+                payload["error"] = json!("test parse_unicode ... FAILED");
+            }
+            payload
+        };
+        let stop = |reply: &str, continued: bool| {
+            json!({ "hook_event_name": "Stop", "session_id": "s1", "cwd": DIR, "stop_hook_active": continued,
+                    "last_assistant_message": reply })
+        };
+        let reason = |out: Option<String>| {
+            let out: Value = serde_json::from_str(&out.expect("sent back")).unwrap();
+            assert_eq!(out["decision"], "block");
+            out["reason"].as_str().unwrap().to_string()
+        };
+        send(&store, Host::Claude, ask("make the parser handle unicode"), 1);
+        send(&store, Host::Claude, run("t1", true), 2);
+        send(&store, Host::Claude, edit("s1", "Edit", "PostToolUse", "src/parser.rs"), 3);
+        send(&store, Host::Claude, run("t2", false), 4);
+
+        // One more change that nothing ran after: the claim check goes first.
+        send(&store, Host::Claude, edit("s1", "Edit", "PostToolUse", "src/lexer.rs"), 5);
+        let fixed = "Fixed: the parser now handles unicode.";
+        let checked = reason(send(&store, Host::Claude, stop(fixed, false), 6));
+        assert!(checked.starts_with("CSM claim check: "), "{checked}");
+        assert!(send(&store, Host::Claude, stop(fixed, true), 7).is_none(), "a turn a hook already continued");
+
+        // The next turn it lets through is offered the episode.
+        send(&store, Host::Claude, ask("thanks"), 8);
+        let off = HookEnv { lesson_offer: false, ..env(9) };
+        assert!(handle(&store, Host::Claude, &stop("Any time.", false), &off).unwrap().is_none(), "turned off");
+        let offered = reason(send(&store, Host::Claude, stop("Any time.", false), 10));
+        assert!(
+            offered.starts_with(
+                "CSM lesson offer: \"cargo test -q\" failed just now and passed after changes to parser.rs. It failed \
+                 with: \"test parse_unicode ... FAILED\". If what was wrong"
+            ),
+            "{offered}"
+        );
+        assert!(send(&store, Host::Claude, stop("Any time.", false), 11).is_none(), "once");
     }
 
     #[test]

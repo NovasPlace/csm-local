@@ -16,6 +16,7 @@ fn env() -> HookEnv {
         claim_check: true,
         recall: true,
         save_nudge: true,
+        lesson_offer: true,
         board_nudge: true,
         continue_runs: true,
     }

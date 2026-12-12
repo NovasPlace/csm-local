@@ -8,6 +8,7 @@ pub mod capture;
 pub mod claims;
 pub mod continuation;
 pub mod decisions;
+pub mod episode;
 pub mod hook;
 pub mod journal;
 pub mod leases;
