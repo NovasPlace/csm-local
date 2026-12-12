@@ -69,6 +69,9 @@ pub struct NewEvent {
     pub dedup_key: Option<String>,
     /// The model the session was running as, when known.
     pub model: Option<String>,
+    /// The commands of the project's verify recipe that a command line
+    /// showed ran. The summary keeps only the start of the line.
+    pub shows: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -85,6 +88,8 @@ pub struct Event {
     pub ok: Option<bool>,
     pub detail: Option<String>,
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shows: Vec<String>,
     #[serde(skip)]
     pub ts: i64,
     pub at: String,
@@ -168,10 +173,11 @@ fn suggestion_filter(exclude: bool) -> &'static str {
 }
 
 const EVENT_COLUMNS: &str =
-    "id, project, host, session_id, agent_id, kind, tool, summary, files, ok, detail, ts, model";
+    "id, project, host, session_id, agent_id, kind, tool, summary, files, ok, detail, ts, model, shows";
 
 fn row_to_event(r: &Row) -> rusqlite::Result<Event> {
     let files: String = r.get(8)?;
+    let shows: String = r.get(13)?;
     let ts: i64 = r.get(11)?;
     Ok(Event {
         id: r.get(0)?,
@@ -186,6 +192,7 @@ fn row_to_event(r: &Row) -> rusqlite::Result<Event> {
         ok: r.get::<_, Option<i64>>(9)?.map(|v| v != 0),
         detail: r.get(10)?,
         model: r.get(12)?,
+        shows: shows.lines().filter(|l| !l.is_empty()).map(str::to_string).collect(),
         ts,
         at: iso(ts),
     })
@@ -224,8 +231,9 @@ impl Store {
         }
         let n = self.conn.execute(
             "INSERT OR IGNORE INTO events
-                 (project, host, session_id, agent_id, kind, tool, summary, files, ok, detail, dedup_key, ts, model)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                 (project, host, session_id, agent_id, kind, tool, summary, files, ok, detail, dedup_key, ts, model,
+                  shows)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 e.project,
                 e.host,
@@ -239,7 +247,8 @@ impl Store {
                 detail,
                 e.dedup_key,
                 ts,
-                e.model.as_deref().and_then(crate::model::clean)
+                e.model.as_deref().and_then(crate::model::clean),
+                e.shows.join("\n")
             ],
         )?;
         Ok((n > 0).then(|| self.conn.last_insert_rowid()))

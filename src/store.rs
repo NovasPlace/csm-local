@@ -269,6 +269,7 @@ impl Store {
         store.init_decisions()?;
         store.init_claims()?;
         store.init_models()?;
+        store.init_verify()?;
         store.init_visuals()?;
         store.init_continuation()?;
         Ok(store)

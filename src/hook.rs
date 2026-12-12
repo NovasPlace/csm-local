@@ -19,13 +19,13 @@ use serde_json::{json, Value};
 
 use crate::brief::{self, BriefRequest};
 pub use crate::capture::Host;
-use crate::capture::{rel_path, saved, target_files, tool_event};
+use crate::capture::{command_line, rel_path, saved, target_files, tool_event};
 use crate::journal::NewEvent;
 use crate::redact::redact;
 use crate::store::{content_hash, Store};
 use crate::text::{one_line, truncate};
 use crate::time::{iso, now_ms};
-use crate::{continuation, decisions, leases, model, paths, project, recall, Error, Result};
+use crate::{continuation, decisions, leases, model, paths, project, recall, verify, Error, Result};
 
 const BUSY_TIMEOUT: Duration = Duration::from_millis(1500);
 const MAX_PROMPT_BYTES: usize = 300;
@@ -481,6 +481,7 @@ fn handle_journal(
                     ok: t.ok,
                     detail: t.detail,
                     dedup_key: field("tool_use_id").map(|id| format!("tool:{id}")),
+                    shows: recipe_commands(store, host, &project, payload),
                     ..base
                 };
                 let recorded = store.record_at(tool, env.now)?;
@@ -536,6 +537,7 @@ fn handle_journal(
                         tool: Some(t.tool),
                         summary: t.summary,
                         dedup_key: Some(format!("start:{id}")),
+                        shows: recipe_commands(store, host, &project, payload),
                         ..base
                     };
                     if let Err(e) = store.record_at(start, env.now) {
@@ -760,6 +762,23 @@ fn context(event_name: &str, notices: &[String]) -> Option<String> {
     }
     let text = notices.join("\n\n");
     Some(json!({ "hookSpecificOutput": { "hookEventName": event_name, "additionalContext": text } }).to_string())
+}
+
+/// The commands of the project's verify recipe that a shell tool call's
+/// whole command line shows ran. Without a recipe, or for any other tool,
+/// there are none.
+fn recipe_commands(store: &Store, host: Host, project: &str, payload: &Value) -> Vec<String> {
+    let Some(line) = command_line(payload) else {
+        return Vec::new();
+    };
+    match store.recipe(project) {
+        Ok(Some(recipe)) => verify::shown(&recipe.content, &line),
+        Ok(None) => Vec::new(),
+        Err(e) => {
+            log_failure(host.name(), &e.to_string());
+            Vec::new()
+        }
+    }
 }
 
 /// The files a `csm_claim` call left its caller holding, read from the
@@ -1548,6 +1567,68 @@ mod tests {
         assert!(reason.contains("No command or test ran after the last change to parser.rs."), "{reason}");
         assert!(send(&store, Host::Claude, stop(false), 7).is_none(), "once per request");
         assert_eq!(events(&store).iter().filter(|e| e.kind == "turn_end").count(), 5, "every reply is still recorded");
+    }
+
+    #[test]
+    fn a_line_longer_than_its_summary_still_shows_the_recipe_commands_it_ran() {
+        let store = Store::open_in_memory().unwrap();
+        let recipe = crate::store::NewMemory {
+            project: project(),
+            kind: "verify".into(),
+            content: "run: cargo test\nrun: cargo clippy\nrun: fmt --check".into(),
+            tags: Vec::new(),
+            importance: 3,
+            source: None,
+            model: None,
+        };
+        store.save(recipe).unwrap();
+        let ask = |text: &str| json!({ "hook_event_name": "UserPromptSubmit", "session_id": "s1", "cwd": DIR, "prompt": text });
+        let run = |id: &str, event: &str, command: &str| {
+            json!({ "hook_event_name": event, "session_id": "s1", "cwd": DIR, "tool_name": "Bash", "tool_use_id": id,
+                    "tool_input": { "command": command }, "tool_response": {} })
+        };
+        let stop = json!({ "hook_event_name": "Stop", "session_id": "s1", "cwd": DIR, "stop_hook_active": false,
+                           "last_assistant_message": "Fixed: the parser now handles unicode." });
+        let sent_back = |at: i64| {
+            let out: Value =
+                serde_json::from_str(&send(&store, Host::Claude, stop.clone(), at).expect("sent back")).unwrap();
+            out["reason"].as_str().unwrap().to_string()
+        };
+        // Every check on one line, behind a folder long enough to fill the summary.
+        let all = format!(
+            "cd \"C:/work/app/{}\" && cargo test -q 2>&1 | tail -3; cargo clippy -q --all-targets && cargo fmt -- --check",
+            "deep/".repeat(60)
+        );
+
+        send(&store, Host::Claude, ask("make the parser handle unicode"), 1);
+        send(&store, Host::Claude, edit("s1", "Edit", "PostToolUse", "src/parser.rs"), 2);
+        send(&store, Host::Claude, run("t1", "PostToolUse", &all), 3);
+        let recorded = events(&store).into_iter().find(|e| e.kind == "test").expect("the run");
+        assert!(!recorded.summary.contains("cargo"), "{}", recorded.summary);
+        assert_eq!(recorded.shows, ["cargo test", "cargo clippy", "fmt --check"]);
+        assert!(send(&store, Host::Claude, stop.clone(), 4).is_none(), "every command the recipe names ran");
+
+        // The same line without one of them.
+        send(&store, Host::Claude, ask("and emoji"), 5);
+        send(&store, Host::Claude, edit("s1", "Edit", "PostToolUse", "src/emoji.rs"), 6);
+        send(&store, Host::Claude, run("t2", "PostToolUse", &all.replace("cargo clippy", "cargo check")), 7);
+        let reason = sent_back(8);
+        assert!(reason.contains("is not all accounted for. Did not run: \"cargo clippy\". Before"), "{reason}");
+
+        // A line that failed vouches for none of what it ran.
+        send(&store, Host::Claude, ask("and combining marks"), 9);
+        send(&store, Host::Claude, edit("s1", "Edit", "PostToolUse", "src/marks.rs"), 10);
+        send(&store, Host::Claude, run("t3", "PostToolUseFailure", &all), 11);
+        let reason = sent_back(12);
+        assert!(
+            reason.contains("Failed when last run: \"cargo test\"; \"cargo clippy\"; \"fmt --check\". Before"),
+            "{reason}"
+        );
+
+        // Codex is heard from when a command starts.
+        send(&store, Host::Codex, run("call_1", "PreToolUse", &all), 13);
+        let started = events(&store).into_iter().find(|e| e.host == "codex").expect("the start");
+        assert_eq!(started.shows.len(), 3, "{started:?}");
     }
 
     #[test]

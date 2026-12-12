@@ -6,14 +6,17 @@
 //! The briefing shows the recipe after the project card, and the claim
 //! check holds a reported result against it: the commands it names have to
 //! have run after the last change, and the agent is asked about any other
-//! step its reply does not speak to.
+//! step its reply does not speak to. Which commands a command line showed
+//! is settled when the hooks record it, from the whole line.
 
 use std::collections::BTreeSet;
+
+use rusqlite::Connection;
 
 use crate::capture::COMMAND_SEPARATOR;
 use crate::journal::Event;
 use crate::recall::terms;
-use crate::store::Memory;
+use crate::store::{Memory, Store};
 use crate::text::one_line;
 use crate::{Error, Result};
 
@@ -24,6 +27,30 @@ pub const MAX_VERIFY_BYTES: usize = 600;
 const RUN: &str = "run:";
 /// How the journal starts the summary of a command.
 const RAN: &str = "Run: ";
+
+impl Store {
+    /// Adds the `shows` column to the journal, an extension next to the core
+    /// schema: older binaries never name the column, so a command they
+    /// record shows only what its summary does.
+    pub(crate) fn init_verify(&self) -> Result<()> {
+        let shows = |conn: &Connection| -> Result<bool> {
+            Ok(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('events') WHERE name = 'shows')",
+                [],
+                |r| r.get(0),
+            )?)
+        };
+        if shows(&self.conn)? {
+            return Ok(());
+        }
+        let tx = self.immediate()?;
+        if !shows(&tx)? {
+            tx.execute_batch("ALTER TABLE events ADD COLUMN shows TEXT NOT NULL DEFAULT ''")?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
 
 /// One line of a recipe.
 #[derive(Debug, PartialEq, Eq)]
@@ -82,16 +109,15 @@ fn plain(command: &str) -> String {
     one_line(&command.to_lowercase().replace('\\', "/").replace(['"', '\'', '`'], ""))
 }
 
-/// Whether the journal's summary of a command line shows `wanted` ran: one
-/// of the line's commands has its words, in its order. So `cargo test`
-/// is shown by `cd app && cargo +nightly test -q` and `godot --headless` by
-/// `C:\Godot\godot.exe --headless --quit`, and neither by a line that
-/// builds with cargo and tests with something else.
-fn shows(summary: &str, wanted: &str) -> bool {
+/// Whether a command line, or the journal's summary of one, shows `wanted`
+/// ran: one of the line's commands has its words, in its order. So
+/// `cargo test` is shown by `cd app && cargo +nightly test -q` and
+/// `godot --headless` by `C:\Godot\godot.exe --headless --quit`, and neither
+/// by a line that builds with cargo and tests with something else.
+fn shows(line: &str, wanted: &str) -> bool {
     let wanted = plain(wanted);
-    let line = plain(summary.strip_prefix(RAN).unwrap_or(summary));
-    COMMAND_SEPARATOR.split(&line).any(|command| {
-        let mut rest = command;
+    COMMAND_SEPARATOR.split(line.strip_prefix(RAN).unwrap_or(line)).map(plain).any(|command| {
+        let mut rest = command.as_str();
         wanted.split(' ').all(|word| match rest.find(word) {
             Some(at) => {
                 rest = &rest[at + word.len()..];
@@ -100,6 +126,14 @@ fn shows(summary: &str, wanted: &str) -> bool {
             None => false,
         })
     })
+}
+
+/// The commands `recipe` names that a whole command line shows ran. The
+/// hooks work this out while they have the line, and the journal keeps the
+/// answer with the command: its summary is only the start of the line, and
+/// a line that runs every check at once is longer than that.
+pub fn shown(recipe: &str, line: &str) -> Vec<String> {
+    steps(recipe).into_iter().filter_map(|step| step.command).filter(|command| shows(line, command)).collect()
 }
 
 /// Whether a reply with these words already speaks to a step only the agent
@@ -121,7 +155,9 @@ pub fn unmet(recipe: &Memory, ran: &[&Event], changed: &str, reply: &str) -> Opt
     let (mut unrun, mut failed, mut unseen) = (Vec::new(), Vec::new(), Vec::new());
     for step in steps(&recipe.content) {
         match &step.command {
-            Some(command) => match ran.iter().find(|e| shows(&e.summary, command)) {
+            // What the hook saw in the whole line, or, for a command recorded
+            // before the recipe named this one, what its summary shows.
+            Some(command) => match ran.iter().find(|e| e.shows.contains(command) || shows(&e.summary, command)) {
                 None => unrun.push(format!("\"{command}\"")),
                 Some(e) if e.ok == Some(false) => failed.push(format!("\"{command}\"")),
                 Some(_) => {}
@@ -186,6 +222,25 @@ mod tests {
         assert!(!shows("Run: cargo build", "cargo test"));
         assert!(!shows("Run: cargo build && npm test", "cargo test"), "within one command of the line");
         assert!(!shows("Run: cargo build", "run"), "the journal's own word is not part of the command");
+    }
+
+    #[test]
+    fn a_whole_line_shows_every_recipe_command_it_ran() {
+        let recipe = "run: cargo test\nrun: cargo clippy\nLoad level 2 and walk to the exit\nrun: fmt --check";
+        let line = "cd app && cargo test -q 2>&1 | tail -3\ncargo fmt -- --check";
+        assert_eq!(shown(recipe, line), ["cargo test", "fmt --check"]);
+        assert!(shown(recipe, "cargo build").is_empty());
+        assert!(shown(recipe, "cargo\ntest").is_empty(), "a line break ends a command");
+        assert!(shown("Load level 2 and walk to the exit", line).is_empty(), "no step names a command");
+    }
+
+    #[test]
+    fn the_column_is_added_to_a_journal_made_before_it() {
+        let store = Store::open_in_memory().unwrap();
+        store.conn.execute_batch("ALTER TABLE events DROP COLUMN shows").unwrap();
+        store.init_verify().unwrap();
+        store.init_verify().unwrap();
+        store.conn.query_row("SELECT COUNT(shows) FROM events", [], |r| r.get::<_, i64>(0)).unwrap();
     }
 
     #[test]

@@ -195,20 +195,30 @@ pub fn saved(payload: &Value) -> Option<&'static str> {
     if let Some(name) = tools.into_iter().find(|name| named(name)) {
         return Some(name);
     }
-    if !matches!(tool, "Bash" | "PowerShell" | "shell" | "exec_command" | "local_shell") {
-        return None;
-    }
-    let input = payload.get("tool_input")?;
-    let command = match input.get("command").or_else(|| input.get("cmd"))? {
-        Value::String(s) => s.clone(),
-        Value::Array(parts) => parts.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "),
-        _ => return None,
-    };
+    let command = command_line(payload)?;
     match SAVE_COMMAND.captures(&command)?.get(1)?.as_str().to_ascii_lowercase().as_str() {
         "save" => Some("csm save"),
         "checkpoint" => Some("csm checkpoint"),
         "decide" => Some("csm decide"),
         _ => Some("csm visual save"),
+    }
+}
+
+/// The whole command line of a shell tool call. The journal keeps only the
+/// start of it.
+pub fn command_line(payload: &Value) -> Option<String> {
+    let tool = payload.get("tool_name")?.as_str()?;
+    if !matches!(tool, "Bash" | "PowerShell" | "shell" | "exec_command" | "local_shell") {
+        return None;
+    }
+    command_of(payload.get("tool_input")?)
+}
+
+fn command_of(input: &Value) -> Option<String> {
+    match input.get("command").or_else(|| input.get("cmd"))? {
+        Value::String(s) => Some(s.clone()),
+        Value::Array(parts) => Some(parts.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")),
+        _ => None,
     }
 }
 
@@ -238,11 +248,7 @@ fn file_event(
 }
 
 fn command_event(input: &Value) -> Option<ToolEvent> {
-    let command = match input.get("command").or_else(|| input.get("cmd"))? {
-        Value::String(s) => s.clone(),
-        Value::Array(parts) => parts.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "),
-        _ => return None,
-    };
+    let command = command_of(input)?;
     let flat = one_line(&redact(&command).text);
     if flat.is_empty() || is_read_only(&command) {
         return None;

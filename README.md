@@ -223,8 +223,10 @@ From the command line: `csm decide TEXT [--pin | --unpin] [--withdraw ID,...]`.
   - A command counts when one command on its line has the step's words in
     order, letter case, quotes and slash direction aside: `run: cargo test` is
     met by `cd app && cargo test -q`, and not by `cargo build && npm test`.
-    The journal keeps the first 200 bytes of a command line, so a step names
-    words near its start.
+    The whole line is checked when the command is recorded, however long it
+    is, and a line that failed counts as a failed run of every recipe command
+    on it. A command recorded before the recipe named a step is checked by the
+    first 200 bytes of its line, which is what the journal keeps.
   - A reply speaks to a step when it has most of the step's words, whether it
     says the step was done or not.
   - A reply that says what it did not check is let through, as without a
