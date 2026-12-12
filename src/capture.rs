@@ -456,7 +456,7 @@ pub fn normalize(path: &str) -> String {
     p.strip_prefix("./").unwrap_or(&p).to_string()
 }
 
-fn is_absolute(path: &str) -> bool {
+pub(crate) fn is_absolute(path: &str) -> bool {
     path.starts_with('/') || path.as_bytes().get(1) == Some(&b':')
 }
 

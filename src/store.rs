@@ -112,6 +112,9 @@ pub struct Memory {
     pub importance: i64,
     pub source: Option<String>,
     pub created_at: String,
+    /// When it was saved, in Unix milliseconds.
+    #[serde(skip)]
+    pub ts: i64,
     /// The model the session that saved it was running as, when known.
     pub model: Option<String>,
 }
@@ -669,6 +672,7 @@ fn is_busy(e: &rusqlite::Error) -> bool {
 
 fn row_to_memory(r: &Row) -> rusqlite::Result<Memory> {
     let tags: String = r.get(4)?;
+    let ts: i64 = r.get(7)?;
     Ok(Memory {
         id: r.get(0)?,
         project: r.get(1)?,
@@ -677,7 +681,8 @@ fn row_to_memory(r: &Row) -> rusqlite::Result<Memory> {
         tags: tags.split(',').filter(|t| !t.is_empty()).map(str::to_string).collect(),
         importance: r.get(5)?,
         source: r.get(6)?,
-        created_at: iso(r.get(7)?),
+        created_at: iso(ts),
+        ts,
         model: r.get(8)?,
     })
 }

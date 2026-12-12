@@ -25,7 +25,7 @@ use crate::redact::redact;
 use crate::store::{content_hash, Store};
 use crate::text::{one_line, truncate};
 use crate::time::{iso, now_ms};
-use crate::{continuation, decisions, episode, leases, model, paths, project, recall, verify, Error, Result};
+use crate::{continuation, decisions, episode, leases, model, paths, project, recall, stale, verify, Error, Result};
 
 const BUSY_TIMEOUT: Duration = Duration::from_millis(1500);
 const MAX_PROMPT_BYTES: usize = 300;
@@ -61,6 +61,10 @@ pub struct HookEnv {
     /// code, can be sent back once to save what was wrong as a lesson
     /// (`CSM_LESSON_OFFER=0` turns it off).
     pub lesson_offer: bool,
+    /// Whether a session that changed a file a saved memory names, many
+    /// changes after the memory was saved, can be sent back once to say
+    /// whether the memory still holds (`CSM_MEMORY_CHECK=0` turns it off).
+    pub memory_check: bool,
     /// Whether a session in a project whose decision board has outgrown the
     /// briefing can be sent back once to offer the user to tidy it
     /// (`CSM_BOARD_NUDGE=0` turns it off).
@@ -88,6 +92,7 @@ impl HookEnv {
             recall: !off("CSM_RECALL"),
             save_nudge: !off("CSM_SAVE_NUDGE"),
             lesson_offer: !off("CSM_LESSON_OFFER"),
+            memory_check: !off("CSM_MEMORY_CHECK"),
             board_nudge: !off("CSM_BOARD_NUDGE"),
             continue_runs: !off("CSM_CONTINUE"),
         }
@@ -610,10 +615,16 @@ fn handle_journal(
             // One thing at a time: an offer or a nudge waits for a turn the
             // claim check lets through. With `--messaging` this hook sees
             // every tool call, so it knows what the session itself saved.
-            // What the session just worked out comes before what it has not
-            // saved in general.
+            // What the session just worked out, and a memory its changes may
+            // have overtaken, come before what it has not saved in general.
             if reason.is_none() && env.lesson_offer && !continued {
                 match episode::offer(store, host.name(), session_id, &project, env.messaging, env.now) {
+                    Ok(offer) => reason = offer,
+                    Err(e) => log_failure(host.name(), &e.to_string()),
+                }
+            }
+            if reason.is_none() && env.memory_check && !continued {
+                match stale::offer(store, host.name(), session_id, &project, env.now) {
                     Ok(offer) => reason = offer,
                     Err(e) => log_failure(host.name(), &e.to_string()),
                 }
@@ -874,6 +885,7 @@ mod tests {
             recall: true,
             save_nudge: true,
             lesson_offer: true,
+            memory_check: true,
             board_nudge: true,
             continue_runs: true,
         }
@@ -1692,6 +1704,71 @@ mod tests {
             "{offered}"
         );
         assert!(send(&store, Host::Claude, stop("Any time.", false), 11).is_none(), "once");
+    }
+
+    #[test]
+    fn a_session_that_changes_a_much_changed_memorys_file_is_asked_whether_the_memory_still_holds() {
+        let store = Store::open_in_memory().unwrap();
+        let new = crate::store::NewMemory {
+            project: project(),
+            kind: "lesson".into(),
+            content: "The parser choked on unicode because src/parser.rs read bytes; decode first.".into(),
+            tags: Vec::new(),
+            importance: 4,
+            source: None,
+            model: None,
+        };
+        let memory = store.save(new).unwrap().memory;
+        let (id, day, t0) = (memory.id, &memory.created_at[..10], memory.ts);
+        let change = |session: &str, n: i64| {
+            let mut payload = edit(session, "Edit", "PostToolUse", "src/parser.rs");
+            payload["tool_use_id"] = json!(format!("{session}-{n}"));
+            send(&store, Host::Claude, payload, t0 + n);
+        };
+        let said = |out: Option<String>| {
+            let out: Value = serde_json::from_str(&out.expect("context")).unwrap();
+            out["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string()
+        };
+        let stop = |continued: bool| {
+            json!({ "hook_event_name": "Stop", "session_id": "s1", "cwd": DIR, "stop_hook_active": continued,
+                    "last_assistant_message": "The imports are tidy." })
+        };
+
+        // Two other sessions rework the file after the memory was saved.
+        for n in 1..=stale::MANY_CHANGES as i64 {
+            change(if n % 2 == 0 { "a" } else { "b" }, n);
+        }
+        let ask = json!({ "hook_event_name": "UserPromptSubmit", "session_id": "s1", "cwd": DIR, "prompt": "tidy the imports" });
+        send(&store, Host::Claude, ask, t0 + 100);
+        let shown = said(send(&store, Host::Claude, edit("s1", "Edit", "PreToolUse", "src/parser.rs"), t0 + 101));
+        assert!(
+            shown.contains(&format!(
+                "  #{id} [lesson] {day} (parser.rs changed 20 times in 2 sessions since): The parser"
+            )),
+            "{shown}"
+        );
+        change("s1", 102);
+
+        assert!(send(&store, Host::Claude, stop(true), t0 + 103).is_none(), "a turn a hook already continued");
+        let off = HookEnv { memory_check: false, ..env(t0 + 104) };
+        assert!(handle(&store, Host::Claude, &stop(false), &off).unwrap().is_none(), "turned off");
+        let out: Value =
+            serde_json::from_str(&send(&store, Host::Claude, stop(false), t0 + 105).expect("sent back")).unwrap();
+        assert_eq!(out["decision"], "block");
+        let reason = out["reason"].as_str().unwrap();
+        assert!(
+            reason.starts_with(&format!(
+                "CSM memory check: memory #{id} [lesson], saved {day}, names a file this session changed: parser.rs \
+                 changed 21 times in 3 sessions since. It says: \"The parser choked on unicode"
+            )),
+            "{reason}"
+        );
+        assert!(send(&store, Host::Claude, stop(false), t0 + 106).is_none(), "once");
+
+        // Left as it is, the memory has been checked: the next session to
+        // edit the file is shown it without the mark.
+        let shown = said(send(&store, Host::Claude, edit("s2", "Edit", "PreToolUse", "src/parser.rs"), t0 + 107));
+        assert!(shown.contains(&format!("  #{id} [lesson] {day}: The parser")), "{shown}");
     }
 
     #[test]

@@ -24,6 +24,7 @@ use regex::Regex;
 use crate::brief::is_typed_prompt;
 use crate::decisions::{self, short_session, Decision};
 use crate::journal::{Event, EventQuery, SUGGESTION_PREAMBLE};
+use crate::stale;
 use crate::store::{Filter, Memory, Store, MAX_CARD_BYTES};
 use crate::text::{one_line, truncate};
 use crate::time::ago;
@@ -767,7 +768,7 @@ pub fn related_memories(
         (related.memory, shown)
     });
     let shown = unseen(store, host, session_id, "", project, found, |m| format!("memory:{}", m.id), now)?;
-    Ok(notice("look related to this request", &shown))
+    notice(store, project, "look related to this request", &shown)
 }
 
 /// Standing decisions on `project`'s board that look like `prompt`, as
@@ -856,14 +857,14 @@ pub fn memories_naming(
     });
     let shown =
         unseen(store, host, session_id, agent_id, project, named.into_iter(), |m| format!("memory:{}", m.id), now)?;
-    Ok(notice("name a file this edit changes", &shown))
+    notice(store, project, "name a file this edit changes", &shown)
 }
 
 /// Where `text` names the file at `path`: the file's name stands alone
 /// there, and any folders written in front of it are the ones it is in.
 /// `melee.gd` is not named by `proteus_melee.gd`, by `melee.gd.uid`, or by
 /// `tools/melee.gd` when the file is `scripts/melee.gd`.
-fn mentions(text: &str, path: &str) -> Vec<usize> {
+pub(crate) fn mentions(text: &str, path: &str) -> Vec<usize> {
     // Neither changes a length, so a place in this is the same place in `text`.
     let text = text.to_ascii_lowercase().replace('\\', "/");
     let path = path.to_ascii_lowercase();
@@ -962,20 +963,23 @@ fn unseen<T>(
     Ok(shown)
 }
 
-/// `memories`, each with what to show of it, as a notice saying they `why`;
-/// nothing without any.
-fn notice(why: &str, memories: &[(Memory, String)]) -> Option<String> {
+/// `memories` of `project`, each with what to show of it, as a notice saying
+/// they `why`; nothing without any. One whose file is gone, or has changed
+/// many times since it was saved, says so after the day it was saved.
+fn notice(store: &Store, project: &str, why: &str, memories: &[(Memory, String)]) -> Result<Option<String>> {
     if memories.is_empty() {
-        return None;
+        return Ok(None);
     }
+    let marks = stale::marks(store, project, &memories.iter().map(|(m, _)| m).collect::<Vec<_>>())?;
     let mut lines = vec![format!(
         "csm: saved memories in this project that {why} (notes from earlier sessions; they can be out of date):"
     )];
-    for (m, text) in memories {
+    for ((m, text), mark) in memories.iter().zip(marks) {
         let saved = m.created_at.get(..10).unwrap_or(&m.created_at);
-        lines.push(format!("  #{} [{}] {saved}: {text}", m.id, m.kind));
+        let mark = mark.map_or(String::new(), |mark| format!(" ({})", mark.words()));
+        lines.push(format!("  #{} [{}] {saved}{mark}: {text}", m.id, m.kind));
     }
-    Some(lines.join("\n"))
+    Ok(Some(lines.join("\n")))
 }
 
 /// `decisions`, each as its board line, as a notice saying they `why`;

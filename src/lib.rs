@@ -21,6 +21,7 @@ pub mod project;
 pub mod recall;
 pub mod redact;
 pub mod setup;
+pub mod stale;
 pub mod store;
 mod text;
 mod time;

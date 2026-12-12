@@ -54,7 +54,8 @@ from 1,000 to 7,000). In order, it holds:
 - files that running sessions have claimed
 - the previous session: its last request and reply, the files it changed and its
   last commands
-- saved memories marked as decisions, lessons or important
+- saved memories marked as decisions, lessons or important, each saying so when
+  a file it names is gone or much changed
 - saved pictures, each with its caption and stored file path (text only)
 - recent changes by other sessions, including sessions started in other folders
 
@@ -109,6 +110,30 @@ A session does not have to search for them:
     to prose or to a scratchpad file does not count as a change to code.
   - It waits for a turn the claim check lets through, and comes before the
     save nudge. `CSM_LESSON_OFFER=0` turns it off.
+- **Stale marks.** A memory is shown long after it was written. Where the
+  briefing or recall shows one that names a file, it adds a few words when the
+  file is gone, or has changed 20 times or in three sessions since the memory
+  was saved: `(parser.rs changed 23 times in 3 sessions since)`,
+  `(tools/old.py is gone)`.
+  - Only files the journal has seen changed inside the project count, and a
+    memory names one the way recall before an edit finds it named.
+  - A file is called gone only when the memory writes its path in the project
+    out in full and the file is in none of the project's working trees. A name
+    on its own does not say where the file was, and it may only have moved.
+  - The counts are what the journal still holds: 90 days and 5,000 events a
+    project.
+  - A project card, a verify recipe and a saved picture are marked only for a
+    file that is gone: a card names the files that change most.
+- **Memory check.** At the end of a turn in which a session changed a file a
+  memory is marked for, the agent is sent back once with the memory quoted. It
+  says the memory still holds, or saves what is true now and deletes it. CSM
+  deletes and rewrites nothing itself.
+  - A memory is offered at most once a week in a project. Its changes then
+    count from the offer, so one left as it is loses its mark until the file
+    has changed many times again.
+  - It waits for a turn the claim check lets through, after the lesson offer
+    and before the save nudge. `CSM_MEMORY_CHECK=0` turns it off; the marks
+    stay.
 
 ### Saved pictures
 
@@ -282,7 +307,7 @@ so CSM tells them apart through the hooks.
   file it is about to edit, once per subagent.
 - **Its own model.** A subagent's records carry the model it ran on.
 
-The session briefing, recall on a request, the claim check, the lesson offer, the save nudge and
+The session briefing, recall on a request, the claim check, the lesson offer, the memory check, the save nudge and
 being sent back to keep going apply to the main agent only: a subagent's prompt comes from its parent, and
 only the main agent answers you.
 
@@ -320,6 +345,7 @@ its file.
 | `CSM_CLAIM_CHECK=0` | No claim check |
 | `CSM_SAVE_NUDGE=0` | No save nudge |
 | `CSM_LESSON_OFFER=0` | No lesson offer |
+| `CSM_MEMORY_CHECK=0` | No memory check (stale marks stay) |
 | `CSM_BOARD_NUDGE=0` | No board nudge |
 | `CSM_CONTINUE=0` | No session is sent back to keep going |
 | `CSM_BRIEF_BYTES` | Briefing size, 1,000 to 7,000 bytes |
@@ -356,8 +382,8 @@ record and on what a session saves. Saved pictures are newer: they have run in
 the test suite and in a scripted MCP session, not yet in a live Claude Code or
 Codex session. The verify recipe is newer still: it has run in the test suite
 and in scripted hook turns against a copy of a real database, not yet in a live
-session. The same goes for keeping a session going (`csm_continue`) and for the
-lesson offer.
+session. The same goes for keeping a session going (`csm_continue`), for the
+lesson offer and for stale marks and the memory check.
 
 Under Codex, a live Codex CLI session of four turns was run on 2026-11-21 and
 asked to quote what it received. Its model quoted the project card from the

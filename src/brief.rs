@@ -14,7 +14,7 @@ use crate::store::{Store, MAX_CARD_BYTES};
 use crate::text::{one_line, tail, truncate};
 use crate::time::{ago, iso};
 use crate::verify::{self, MAX_VERIFY_BYTES};
-use crate::{decisions, model, recall, visual, Result};
+use crate::{decisions, model, recall, stale, visual, Result};
 
 pub const DEFAULT_BUDGET: usize = 4_000;
 pub const MIN_BUDGET: usize = 1_000;
@@ -165,11 +165,16 @@ fn card(store: &Store, req: &BriefRequest) -> Result<Option<Section>> {
         first.source = Some(format!("memory:{}", card.id));
     }
     let saved = card.created_at.get(..10).unwrap_or(&card.created_at);
+    // A card that names a file that is gone says so.
+    let gone = stale::marks(store, req.project, &[&card])?
+        .pop()
+        .flatten()
+        .map_or(String::new(), |mark| format!("; {}", clean(&mark.words(), 200)));
     Ok(Some(Section {
         name: "card",
         priority: 0,
         protected: true,
-        title: Some(format!("Project card (saved {saved} with csm_save kind \"card\"; a new one replaces it):")),
+        title: Some(format!("Project card (saved {saved} with csm_save kind \"card\"; a new one replaces it{gone}):")),
         lines,
     }))
 }
@@ -718,10 +723,18 @@ fn memories(store: &Store, req: &BriefRequest) -> Result<Option<Section>> {
     if memories.is_empty() {
         return Ok(None);
     }
+    let marks = stale::marks(store, req.project, &memories.iter().collect::<Vec<_>>())?;
     let lines = memories
         .iter()
-        .map(|m| {
-            Line::new(format!("  #{} [{}] {}", m.id, m.kind, clean(&m.content, 220)), Some(format!("memory:{}", m.id)))
+        .zip(marks)
+        .map(|(m, mark)| {
+            // One whose file is gone or much changed says so, and how old it is.
+            let mark = mark.map_or(String::new(), |mark| {
+                let saved = m.created_at.get(..10).unwrap_or(&m.created_at);
+                format!("(saved {saved}; {}) ", clean(&mark.words(), 200))
+            });
+            let text = format!("  #{} [{}] {mark}{}", m.id, m.kind, clean(&m.content, 220));
+            Line::new(text, Some(format!("memory:{}", m.id)))
         })
         .collect();
     Ok(Some(Section { name: "memories", priority: 3, protected: false, title: Some("Saved memories:".into()), lines }))
@@ -1344,6 +1357,60 @@ mod tests {
         assert!(t.contains("Last checkpoint (just now, via mcp): Store and MCP server done\n  Blocker: Codex has no exit codes\n  Next: wire hooks"), "{t}");
         assert!(t.contains("Saved memories:\n  #1 [decision] Data lives in ~/.csm, not AppData"), "{t}");
         assert!(!t.contains("trivia"));
+    }
+
+    #[test]
+    fn a_memory_whose_file_is_gone_or_much_changed_says_so() {
+        let dir = crate::visual::tests::TempDir::new("brief-stale");
+        let project = crate::capture::normalize(&dir.0.to_string_lossy());
+        let store = Store::open_in_memory().unwrap();
+        let save = |kind: &str, content: &str| {
+            let new = NewMemory {
+                project: project.clone(),
+                kind: kind.into(),
+                content: content.into(),
+                tags: vec![],
+                importance: 4,
+                source: None,
+                model: None,
+            };
+            store.save(new).unwrap().memory
+        };
+        let changed = save("lesson", "src/parser.rs read bytes; decode first.");
+        let fresh = save("lesson", "src/lexer.rs keeps one token of lookahead.");
+        let gone = save("fact", "tools/old.py retries twice.");
+        save("card", "A parser. Run it with: python run.py");
+        let edit = |session: &str, file: &str, at: i64| {
+            let e =
+                NewEvent { project: project.clone(), files: vec![file.into()], ..ev("edit", "claude", session, file) };
+            store.record_at(e, at).unwrap();
+        };
+        // Two of the files it has seen changed are still there.
+        std::fs::create_dir_all(dir.0.join("src")).unwrap();
+        for file in ["src/parser.rs", "src/lexer.rs"] {
+            std::fs::write(dir.0.join(file), "x").unwrap();
+        }
+        edit("s0", "run.py", 1);
+        edit("s0", "tools/old.py", 2);
+        for i in 1..=stale::MANY_CHANGES as i64 {
+            edit(if i % 2 == 0 { "s1" } else { "s2" }, "src/parser.rs", gone.ts + i);
+        }
+        edit("s1", "src/lexer.rs", gone.ts + 1);
+        let request = BriefRequest { project: &project, now: crate::time::now_ms(), ..req(None) };
+        let t = build(&store, &request).unwrap().unwrap().text;
+        let day = |m: &crate::store::Memory| m.created_at[..10].to_string();
+        assert!(t.contains("kind \"card\"; a new one replaces it; run.py is gone):\n  A parser."), "{t}");
+        assert!(
+            t.contains(&format!(
+                "  #{} [lesson] (saved {}; parser.rs changed 20 times in 2 sessions since) src/parser.rs read bytes",
+                changed.id,
+                day(&changed)
+            )),
+            "{t}"
+        );
+        let old = format!("  #{} [fact] (saved {}; tools/old.py is gone) tools/old.py retries", gone.id, day(&gone));
+        assert!(t.contains(&old), "{t}");
+        assert!(t.contains(&format!("  #{} [lesson] src/lexer.rs keeps", fresh.id)), "one change says nothing: {t}");
     }
 
     #[test]

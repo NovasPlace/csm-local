@@ -86,6 +86,18 @@ command, the end of its output and the names of the files changed. CSM saves
 nothing for it; a lesson the agent saves is its own writing, redacted like any
 other memory. Set `CSM_LESSON_OFFER=0` to turn it off.
 
+Where a briefing or recall shows a saved memory that names a file, CSM adds a
+few words when that file is gone or has changed many times since the memory was
+saved. It tells from the journal's record of changes to files inside the
+project, and it asks the disk only whether the file is still there, under the
+project's folder and the working trees git has linked to it; it does not read
+the file. When a session changes such a file, CSM sends the agent back once, at
+most once a week for a memory in a project, to say the memory still holds or to
+save what is true now and delete it. The message quotes up to 1,000 bytes of
+the memory. CSM deletes and rewrites no memory itself, and it records that the
+offer was made, not the answer. Set `CSM_MEMORY_CHECK=0` to turn the offer off;
+the marks stay.
+
 When a project's decision board holds more than 30 decisions and none is
 pinned, or more than eight are pinned, CSM sends a session back once, at most
 once a week per project, to offer the user to tidy the board. The agent changes
