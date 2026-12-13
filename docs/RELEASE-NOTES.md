@@ -119,6 +119,12 @@ separate opt-ins; keeping a session going needs `setup --messaging`.
   already right. Setup now plans an edit to Claude Code's `settings.json` or
   Codex's `hooks.json` only when the parsed value differs; the order of a list
   still counts.
+- **Codex commands at their start.** Codex reports a command's end only once
+  it has exited, so one still running when Codex handed it back to its model
+  went unrecorded, and the claim check then said that nothing had run. The
+  pre-edit hook for Codex now runs before a command as well and records it
+  when it starts; the command's end takes that record's place if it is
+  reported.
 
 The pictures' table, the runs' table, the decisions' `pinned` column and the
 journal's `shows` column are added when a database is opened and the schema
@@ -130,7 +136,9 @@ memory check, and a command it records shows only what the first 200 bytes of
 its line do. A picture it deletes leaves its files on disk until `csm forget`
 from a newer build. Restart hosts to load the three new tools, the new
 `csm_decide` options and the `verify` kind of `csm_save`. Setup registers the
-same hooks as 0.4.0.
+same hooks as 0.4.0 with one change: under Codex the pre-edit hook now also
+runs before a command. Codex skips a hook whose definition changed until you
+trust it again. Run `setup --dry-run` to see the change first.
 
 See [verification](VERIFICATION.md) for what has been checked and what has not
 been seen live. **Idle wake remains experimental.** No public release or
@@ -160,8 +168,7 @@ opt-ins.
   related earlier requests from other sessions, with the reply each got and what
   the user said next. Briefings list results the user said were not so. A reply
   that reports a result after an unrun code change is sent back once to say what
-  was verified. Under Codex a command is recorded when it starts, so one still
-  running when Codex hands it back to its model counts as run.
+  was verified.
 - **Saved memories without a search.** Memories that match a typed request, and
   memories that name a file about to be edited, are shown to the agent, each once
   per session and again after a compaction. A project card, one memory of kind
@@ -184,9 +191,8 @@ New tables and columns are added when an existing database is opened. The core
 memory and journal schema stays at version 3, so a 0.3.0 process still running
 keeps working on the same database; it records no model and ignores what it does
 not know. Restart hosts to load the new tools. Setup adds a pre-edit hook for
-each host, which under Codex also runs before a command, and, for Claude Code,
-the SubagentStart and SubagentStop hooks. Run `setup --dry-run` to see them
-first; a host may ask you to approve them.
+each host and, for Claude Code, the SubagentStart and SubagentStop hooks. Run
+`setup --dry-run` to see them first; a host may ask you to approve them.
 
 See [verification](VERIFICATION.md) for what ran live and what did not.
 **Idle wake remains experimental.** No public release or marketplace submission

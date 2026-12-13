@@ -84,6 +84,20 @@ a run only if the host delivers that event; otherwise the user's next message
 does. And whether Codex fires UserPromptSubmit for a continuation prompt is
 not confirmed.
 
+**Codex commands at their start.** 0.4.0 was published without this; the Codex
+Desktop check further down is what led to it. Codex reports a command's end
+only once it has exited, and one still running when it is handed back is
+reported later only if the model polls it. CSM now registers its Codex pre-tool
+hook for commands as well as edits and records a command when it starts,
+replacing that record with the command's end if the end is reported. The test
+suite covers this, and on 2026-11-28 the turn from that check, replayed on a
+copy of the database through a build that had the change and was not
+published, recorded the 40-second command at its start and let the reply
+through. It has not been seen in a live Codex session. The one attempt ended at
+the account's usage limit before the command returned, and in it Codex did not
+run the changed hook at all: Codex skips a hook whose definition changed until
+the user trusts it again.
+
 **Memory check, live.** On 2026-12-12 CSM recorded giving the memory check to
 two live Claude Code sessions, in two projects, within minutes of that day's
 development build being installed (the 0.5.0 source, still reporting 0.4.0).
@@ -95,13 +109,13 @@ says nothing yet about how often it asks without need.
 **Not seen live.** As of 2026-12-12 no lesson offer has been given in a live
 session, no reply has been sent back over a verify recipe in one, and no
 session has been sent back to keep going. Nothing in this section has been
-tried in a live Codex session.
+seen in a live Codex session.
 
 ## Carried over from 0.4.0
 
 The checks below were made for 0.4.0, on the builds they name, and were not
-repeated for 0.5.0. The 0.4.0 runtime's SHA-256 was
-`fe9f619511332d0d16ce852966f56cbfcb5dfb5e35e537c83a0619c1f360f00a`.
+repeated for 0.5.0. The published 0.4.0 runtime's SHA-256 was
+`58570a8f1534f0b089db5079426d4fdfa3704c894a28eb7bccb0bca16226a2e7`.
 
 **Claude Code, live.** On development builds between 2026-10-25 and 2026-11-21,
 CSM recorded giving these notices to live Claude Code sessions:
@@ -175,14 +189,12 @@ account's usage limit before any reply.
 
 **Codex, live, two sessions on the same files.** On 2026-11-28 two Codex CLI
 sessions (codex-cli 0.147.0) were run in one scratch project, first on that
-development build and then again with the 0.4.0 build of that day installed
-(SHA-256 `58570a8f1534f0b089db5079426d4fdfa3704c894a28eb7bccb0bca16226a2e7`).
-The packaged runtime is that build plus the one change described at the end of
-the Codex Desktop part below. In each run the first session connected and
-claimed a file through the MCP server, edited a second file and then waited; the
-second session edited both files while the first was still running. A standing
-decision was added to the project's board while the first session waited. Both
-sessions were asked to quote, word for word, what they received.
+development build and then again with the published 0.4.0 runtime installed.
+In each run the first session connected and claimed a file through the MCP
+server, edited a second file and then waited; the second session edited both
+files while the first was still running. A standing decision was added to the
+project's board while the first session waited. Both sessions were asked to
+quote, word for word, what they received.
 
 | Part | CSM recorded giving it | The model quoted it |
 |---|---|---|
@@ -206,7 +218,7 @@ file again after the second had ended, got no warning about the second's edit:
 only sessions that are still running are reported.
 
 **Codex Desktop, live.** The same day the script was run in one new thread of
-Codex Desktop (its bundled Codex 0.171.0-alpha.13.2) with that same build
+Codex Desktop (its bundled Codex 0.171.0-alpha.13.2) with that same runtime
 installed. The other session was a running Claude Code session that had edited
 one of the two files and held a claim on the other. A standing decision was
 added to the board while the thread waited.
@@ -231,18 +243,8 @@ it. That happened four times. The added decision therefore reached the thread
 after its first command. And in a later turn, where a 30-second command ran
 after the last edit, the claim check still said that nothing had run. A command
 that finished at once in the same thread was recorded, and the claim check then
-let the reply through.
-
-Codex reports a command's end only once it has exited, and one still running
-when it is handed back is reported later only if the model polls it. After that
-run CSM was changed to register its Codex pre-tool hook for commands as well as
-edits and to record a command when it starts, replacing that record with the
-command's end if the end is reported. The test suite covers this, and the same
-turn replayed through the packaged runtime on a copy of the database recorded
-the 40-second command at its start and let the reply through. It has not been
-seen in a live Codex session. The one attempt ended at the account's usage limit
-before the command returned, and in it Codex did not run the changed hook at
-all: Codex skips a hook whose definition changed until the user trusts it again.
+let the reply through. 0.5.0 records a Codex command when it starts; see
+"Codex commands at their start" above.
 
 Not seen in a live Codex session: a compaction. The briefing for a real earlier
 Codex session, as a compaction, was run through the installed hooks on a copy of
