@@ -1,4 +1,4 @@
-# CSM Local 0.4.0
+# CSM Local 0.5.0
 
 Private project memory and coordination for coding agents.
 
@@ -12,9 +12,9 @@ subscription, or API key.
 
 ## Download
 
-[Download CSM 0.4.0 for Windows x64](https://github.com/NovasPlace/csm-local/releases/download/v0.4.0/csm-local-0.4.0-windows-x64.zip)
+[Download CSM 0.5.0 for Windows x64](https://github.com/NovasPlace/csm-local/releases/download/v0.5.0/csm-local-0.5.0-windows-x64.zip)
 
-[All release files and SHA-256 checksums](https://github.com/NovasPlace/csm-local/releases/tag/v0.4.0) ·
+[All release files and SHA-256 checksums](https://github.com/NovasPlace/csm-local/releases/tag/v0.5.0) ·
 [Source repository](https://github.com/NovasPlace/csm-local)
 
 The free MIT-licensed runtime is unsigned and was tested on Windows 11 x64.
@@ -382,8 +382,10 @@ record and on what a session saves. Saved pictures are newer: they have run in
 the test suite and in a scripted MCP session, not yet in a live Claude Code or
 Codex session. The verify recipe is newer still: it has run in the test suite
 and in scripted hook turns against a copy of a real database, not yet in a live
-session. The same goes for keeping a session going (`csm_continue`), for the
-lesson offer and for stale marks and the memory check.
+session. The same goes for keeping a session going (`csm_continue`) and for the
+lesson offer. Stale marks have run in the test suite and in scripted turns too,
+and the memory check that goes with them has been given to two live Claude Code
+sessions, each of which answered that its memory still held.
 
 Under Codex, a live Codex CLI session of four turns was run on 2026-11-21 and
 asked to quote what it received. Its model quoted the project card from the
@@ -422,7 +424,7 @@ change, and a compaction. Subagent support is for Claude Code only. See
 
 ## Install the downloaded Windows runtime
 
-Extract `csm-local-0.4.0-windows-x64.zip` using Windows **Extract All**. Open
+Extract `csm-local-0.5.0-windows-x64.zip` using Windows **Extract All**. Open
 PowerShell inside the extracted folder containing `csm.exe`. You do not need
 Rust, Node.js, Python, a database server, or administrator access.
 

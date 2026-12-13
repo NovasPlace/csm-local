@@ -1,7 +1,13 @@
-# Unreleased — saved pictures, a checkpoint per session, a pinned board
+# CSM Local 0.5.0 — 2026-12-12
 
-Not released yet; the build still calls itself 0.4.0. The runtime exposes
-twenty-one MCP tools.
+Agents can keep pictures as memories, sessions working side by side keep a
+checkpoint each, and the decision board separates standing rules from answers.
+A project can say what shows a change really works there, and a reported
+result is held against that recipe. A session is offered a failure it fixed as
+a lesson, is asked about a saved memory once the file it names is gone or much
+changed, and can be told to keep going while its checkpoints list next steps.
+The runtime exposes twenty-one MCP tools. Messaging and idle wake remain
+separate opt-ins; keeping a session going needs `setup --messaging`.
 
 - **Saved pictures.** `csm_save_visual` keeps a PNG or JPEG file as a project
   memory under a name, with a caption and optional notes and tags. `csm_visual`
@@ -50,13 +56,85 @@ twenty-one MCP tools.
   one run per message from the user. `csm continue` lists runs and
   `csm continue --off` ends them. `CSM_CONTINUE=0` turns it off.
 
-The pictures' table, the runs' table and the decisions' `pinned` column are
-added when a database is opened and the schema version stays at 3, so a 0.4.0
-process still running keeps working: it sees a picture as a memory of kind
-`visual`, and a pinned decision as an ordinary one, and its hooks send no
-session back to keep going. A picture it deletes leaves its files on disk until
-`csm forget` from a newer build. Restart hosts to load the three new tools and
-the new `csm_decide` options.
+- **Verify recipe.** `csm_save` with kind `verify` keeps one recipe per
+  project, at most 600 bytes: what shows a change really works there, a step
+  to a line. A step written `run: cargo test` names a command CSM can look for
+  in the journal; any other line, such as "Load level 2 and walk to the exit",
+  is a step only the agent can vouch for. Saving a new recipe replaces the
+  last, and one with a `run:` step that names no command, or several, is
+  refused. Every briefing shows the recipe after the project card and keeps it
+  when room is short. On the command line: `csm save --kind verify`.
+- **Claim check against the recipe.** Where a project has a recipe, the claim
+  check no longer takes any command for an answer. A reply that reports a
+  result after a code change is sent back when a `run:` command has not run
+  since the last change, when it failed the last time it ran, or when the
+  reply does not speak to a step CSM cannot see. A command counts when one
+  command on its line has the step's words in order, letter case, quotes and
+  slash direction aside: `run: cargo test` is met by `cd app && cargo test -q`,
+  and not by `cargo build && npm test`. A reply speaks to a step when it has
+  most of the step's words, whether it says the step was done or not. A reply
+  that says what it did not check is let through, and a project without a
+  recipe is checked, as before.
+- **Whole command lines.** The journal keeps the first 200 bytes of a command
+  line, which a line that runs every check at once outgrows. So the hooks hold
+  the whole line against the recipe when they record a command, at its end or,
+  under Codex, at its start, and the journal keeps the recipe commands the
+  line showed in a new `events` column, `shows`: the recipe's own words, never
+  more of the line. A line that failed counts as a failed run of every recipe
+  command on it. A command recorded before the recipe named a step is checked
+  by the first 200 bytes of its line.
+- **Lesson offer.** When a command of the session's failed, code changed, and
+  the same command then passed, the agent is sent back once, at the end of the
+  turn, with the command, the end of what it failed with and the files
+  changed. It saves what was wrong as a lesson, or says it was a slip; CSM
+  saves nothing itself. Two runs are of the same command when their lines are
+  run for the same thing, a `cd`, an `echo`, a variable or a redirection
+  aside, or show the same command of the verify recipe. Only the main agent's
+  runs count, and only the main agent is asked. A session that saved anything
+  after the failure is not asked, an episode is offered once, and a change to
+  prose or to a scratchpad file is not a change to code. The offer waits for a
+  turn the claim check lets through and comes before the save nudge.
+  `CSM_LESSON_OFFER=0` turns it off.
+- **Stale marks.** Where a briefing or recall shows a saved memory that names
+  a file, it adds a few words when the file is gone, or has changed 20 times
+  or in three sessions since the memory was saved: `(parser.rs changed 23
+  times in 3 sessions since)`, `(tools/old.py is gone)`. Only files the
+  journal has seen changed inside the project count, and the counts are what
+  the journal still holds: 90 days and 5,000 events a project. A file is
+  called gone only when the memory writes its path in the project out in full
+  and the file is in none of the project's working trees. A project card, a
+  verify recipe and a saved picture are marked only for a file that is gone.
+- **Memory check.** At the end of a turn in which a session changed a file a
+  memory is marked for, the main agent is sent back once with the memory
+  quoted. It says the memory still holds, or saves what is true now and
+  deletes it; CSM deletes and rewrites nothing itself. A memory is offered at
+  most once a week in a project, and its changes then count from the offer, so
+  one left as it is loses its mark until the file has changed many times
+  again. The check comes after the lesson offer and before the save nudge.
+  `CSM_MEMORY_CHECK=0` turns it off; the marks stay.
+- **Setup compares hooks files by value.** `csm setup` compared the hooks file
+  it would write with the one on disk as text. Where a host had saved
+  `settings.json` its own way, with another key order or spacing, every dry
+  run reported hooks to add and a real run rewrote a file whose value was
+  already right. Setup now plans an edit to Claude Code's `settings.json` or
+  Codex's `hooks.json` only when the parsed value differs; the order of a list
+  still counts.
+
+The pictures' table, the runs' table, the decisions' `pinned` column and the
+journal's `shows` column are added when a database is opened and the schema
+version stays at 3, so a 0.4.0 process still running keeps working: it sees a
+picture as a memory of kind `visual`, a verify recipe as a memory of kind
+`verify`, and a pinned decision as an ordinary one. Its hooks send no session
+back to keep going, hold no result against a recipe and make no lesson offer or
+memory check, and a command it records shows only what the first 200 bytes of
+its line do. A picture it deletes leaves its files on disk until `csm forget`
+from a newer build. Restart hosts to load the three new tools, the new
+`csm_decide` options and the `verify` kind of `csm_save`. Setup registers the
+same hooks as 0.4.0.
+
+See [verification](VERIFICATION.md) for what has been checked and what has not
+been seen live. **Idle wake remains experimental.** No public release or
+marketplace submission is performed by packaging.
 
 # CSM Local 0.4.0 — 2026-11-28
 

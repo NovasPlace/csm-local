@@ -1,18 +1,107 @@
-# CSM 0.4.0 verification — 2026-11-28
+# CSM 0.5.0 verification — 2026-12-12
 
-Automated source tests: 278 passed, zero failed. Clippy with warnings denied
+Automated source tests: 334 passed, zero failed. Clippy with warnings denied
 and formatting checks passed. The Windows x64 MSVC runtime uses a static CRT;
 PE imports are checked for standalone deployment.
 
 The package verifier exercises the extracted executable with isolated Unicode
 and space-containing Windows paths: dry-run, install, backups, status,
-idempotence, eighteen MCP tools, separate-process messaging, retries,
+idempotence, twenty-one MCP tools, separate-process messaging, retries,
 acknowledgment, native background-hook signaling, worker lifecycle, disable,
 and uninstall preserving unrelated settings and saved data. The extracted-package
 checks pass. See the external VERIFICATION.json shipped beside the archives for
 the exact assertion count and hashes; lifecycle polling can vary that count.
+The verifier confirms that the three new tools are there and exercises nothing
+else of what 0.5.0 adds.
 
-## What 0.4.0 adds
+## What 0.5.0 adds
+
+What follows is what the test suite, and scripted turns on copies of a real
+database, established. The one live result recorded for these parts is the
+memory check's, further down.
+
+**Verify recipe and the claim check.** The tests cover what a recipe may hold
+(a step to a line, at most 600 bytes, a `run:` step that names one command),
+its place in the briefing after the project card, where it is kept when room
+is short, and a reported result held against it: a `run:` command that did not
+run after the last change, one that failed when last run, a step CSM cannot
+see that the reply does not speak to, and the replies that are let through. A
+development build was tried on a copy of a real database: its briefing showed
+the recipe, and scripted hook turns went through the claim check.
+
+**Whole command lines.** A hook test puts every recipe command on one line,
+behind a folder path long enough to fill the 200 bytes the journal keeps, and
+fails without the change. Another adds the `shows` column to a journal made
+before it. On the copy, a 484-byte line with four recipe commands from byte
+353 on was let through, where the build from before the change sent the same
+turn back for all four. That older build went on reading and writing the copy
+with the column in place. Under Codex the recipe commands are recorded when a
+command starts; a test covers that.
+
+**Setup and hooks files.** A test installs with `--wakeup`, saves
+`settings.json` again the way a host may (the wake hook's keys in another
+order, on one line, behind a byte order mark) and expects no edit, then changes
+the hook's timeout and expects one. It fails without the fix. A dry run of a
+development build against a real home, where the host had saved
+`settings.json` with the wake hook's keys in its own order, reported Claude
+Code and Codex already set up. Codex's `hooks.json` goes through the same
+comparison; no test saves it again in another shape.
+
+**Lesson offer.** The tests cover what makes two runs the same command, an
+episode that took two tries, one offer per episode, none after a change to
+prose only, none once the session has saved something, and the offer waiting
+for a turn the claim check lets through. Each fails without the code it
+covers. In scripted hook turns on a copy of a real database a development
+build made the claim check first and the offer on the next turn, once, and
+made none after a save or with `CSM_LESSON_OFFER=0`. One failed try is enough
+for an offer because of what a real journal showed: in 59 days and 4,906 turns
+the main agent had about 23 such episodes, 13 of them already followed by a
+save, and none took two tries. Subagents had 23 more, which are not offered.
+
+**Stale marks and the memory check.** The thresholds come from a real database
+of 193 memories and 59 days of journal. 76 memories name a file the journal
+has inside a project, and 64 of those saw it change at least once, so a change
+alone would mark nearly everything; 21 saw 20 or more changes and 7 saw
+changes by three or more sessions. Six name a file that is gone, three of them
+only by a bare name in a folder that was renamed, which is why a bare name is
+never called gone. The journal keeps 90 days and 5,000 events a project, so
+the counts are lower bounds. The tests cover both thresholds, a path written
+out in full that is gone, a file that is still there in a linked working tree,
+and a memory offered once, to a session that changed its file, and not again
+within a week. A development build was tried on a copy of that database: marks
+appeared in briefings and recall notices, and scripted hook turns went through
+the memory check. CSM records that a check was offered, not what the agent
+answered, and counts a memory's changes from the offer either way.
+
+**Saved pictures, a checkpoint per session, the pinned board, keeping a session
+going.** Saved pictures have run in the test suite and in a scripted MCP
+session. A checkpoint per session and the pinned board have run in the test
+suite, and the release build was checked end to end on a copy of a real
+database. Keeping a session going (`csm_continue`) has run in the test suite
+and in scripted hook and MCP turns on a copy. Two things about it are not
+covered. `csm setup` registers no Interrupt hook, so an interrupted turn ends
+a run only if the host delivers that event; otherwise the user's next message
+does. And whether Codex fires UserPromptSubmit for a continuation prompt is
+not confirmed.
+
+**Memory check, live.** On 2026-12-12 CSM recorded giving the memory check to
+two live Claude Code sessions, in two projects, within minutes of that day's
+development build being installed (the 0.5.0 source, still reporting 0.4.0).
+The journal's record of each session's next reply begins "Memory #N still
+holds", and one of the two sessions searched the file first. That is two
+checks: it shows the check reaching a live session and being answered, and
+says nothing yet about how often it asks without need.
+
+**Not seen live.** As of 2026-12-12 no lesson offer has been given in a live
+session, no reply has been sent back over a verify recipe in one, and no
+session has been sent back to keep going. Nothing in this section has been
+tried in a live Codex session.
+
+## Carried over from 0.4.0
+
+The checks below were made for 0.4.0, on the builds they name, and were not
+repeated for 0.5.0. The 0.4.0 runtime's SHA-256 was
+`fe9f619511332d0d16ce852966f56cbfcb5dfb5e35e537c83a0619c1f360f00a`.
 
 **Claude Code, live.** On development builds between 2026-10-25 and 2026-11-21,
 CSM recorded giving these notices to live Claude Code sessions:
@@ -162,9 +251,9 @@ Claude Code, not for Codex.
 
 ## Carried over from 0.3.0
 
-The live checks below were made on 0.3 builds and were not repeated for 0.4.0.
-The named-pipe contract suite was run again against the 0.4.0 runtime, and its
-five cases passed.
+The live checks below were made on 0.3 builds and were not repeated for 0.4.0
+or 0.5.0. The named-pipe contract suite was run again against the 0.5.0
+runtime, and its five cases passed.
 
 The Codex named-pipe contract suite covers idle acceptance, busy deferral,
 missing tools, oversized frames, and lost send receipts. The fake host never
@@ -191,5 +280,3 @@ Linux and marketplace acceptance are not covered. The package verifier does not
 publish or contact GitHub; the separate upload check verifies hosted asset
 hashes and public downloads. No private database or user settings are included
 in the archives.
-
-Runtime SHA-256: `fe9f619511332d0d16ce852966f56cbfcb5dfb5e35e537c83a0619c1f360f00a`.
