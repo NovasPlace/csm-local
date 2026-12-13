@@ -282,3 +282,5 @@ Linux and marketplace acceptance are not covered. The package verifier does not
 publish or contact GitHub; the separate upload check verifies hosted asset
 hashes and public downloads. No private database or user settings are included
 in the archives.
+
+Runtime SHA-256: `6c5fc12cc4cdeb09772ae6208bea7d53a06ee46e45c776f17d849f6dbfc510f0`.
